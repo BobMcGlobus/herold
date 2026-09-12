@@ -50,6 +50,7 @@ from .const import (
     ATTR_SCHEDULED_FOR,
     ATTR_SCOPE,
     ATTR_SECONDS,
+    ATTR_SKIP_NEXT,
     ATTR_SOUND,
     ATTR_SOUND_MEDIA_TYPE,
     ATTR_SOUND_MODE,
@@ -224,6 +225,9 @@ ALARM_UPDATE_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_ID): cv.string,
         vol.Optional(ATTR_TIME): cv.string,
+        # Update-only: a new alarm has nothing to skip, and Alarm() takes no
+        # such argument — skip_next is derived from the pinned occurrence.
+        vol.Optional(ATTR_SKIP_NEXT): cv.boolean,
         **_ALARM_FIELDS,
     }
 )
@@ -523,9 +527,10 @@ async def _async_handle_alarm_set(call: ServiceCall) -> None:
 async def _async_handle_alarm_update(call: ServiceCall) -> None:
     """Handle herold.alarm_update — the card's editor uses this."""
     coordinator = _get_coordinator(call.hass)
-    await coordinator.alarms.async_update(
-        call.data[ATTR_ID], _alarm_changes(call.data)
-    )
+    changes = _alarm_changes(call.data)
+    if ATTR_SKIP_NEXT in call.data:
+        changes[ATTR_SKIP_NEXT] = call.data[ATTR_SKIP_NEXT]
+    await coordinator.alarms.async_update(call.data[ATTR_ID], changes)
 
 
 async def _async_handle_alarm_test(call: ServiceCall) -> ServiceResponse:

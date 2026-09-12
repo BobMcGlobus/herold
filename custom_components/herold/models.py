@@ -288,7 +288,21 @@ class Alarm:
     # How long the current snooze was granted for, so the card can show a
     # countdown rather than a bare "snoozed".
     snooze_seconds: int = 0
-    skip_next: bool = False
+    # The one occurrence that "skip the next one" refers to, pinned as a
+    # concrete moment. A bare boolean cannot survive rescheduling: every
+    # restart would step over another occurrence and the alarm would walk
+    # into the future without ever ringing.
+    skip_until: datetime | None = None
+
+    @property
+    def skip_next(self) -> bool:
+        """Whether one occurrence is currently being skipped."""
+        return self.skip_until is not None
+
+    @skip_next.setter
+    def skip_next(self, value: bool) -> None:
+        """Kept so callers can clear the skip without knowing the moment."""
+        self.skip_until = self.next_occurrence() if value else None
 
     @property
     def profile(self) -> dict[str, Any]:
@@ -392,7 +406,9 @@ class Alarm:
             ),
             "snoozes": self.snoozes,
             "snooze_seconds": self.snooze_seconds,
-            "skip_next": self.skip_next,
+            "skip_until": (
+                self.skip_until.isoformat() if self.skip_until else None
+            ),
         }
 
     @classmethod
@@ -424,7 +440,11 @@ class Alarm:
             valid_until=_parse_datetime(data.get("valid_until")),
             snoozes=data.get("snoozes", 0),
             snooze_seconds=data.get("snooze_seconds", 0),
-            skip_next=data.get("skip_next", False),
+            # A pre-1.7.1 `skip_next: true` names no occurrence, so there is
+            # no way to honour it correctly — and carrying it forward is what
+            # muted the alarm in the first place. Dropping it costs one
+            # unwanted ring; keeping it costs a missed wake-up.
+            skip_until=_parse_datetime(data.get("skip_until")),
         )
 
 

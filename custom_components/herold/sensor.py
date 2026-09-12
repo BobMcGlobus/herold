@@ -395,6 +395,11 @@ class HeroldNextAlarmSensor(HeroldSignalSensor):
                     "snoozes": alarm.snoozes,
                     "snooze_seconds": alarm.snooze_seconds,
                     "skip_next": alarm.skip_next,
+                    # Which ring is being skipped — without it a stuck skip
+                    # is invisible until you notice you overslept.
+                    "skip_until": (
+                        alarm.skip_until.isoformat() if alarm.skip_until else None
+                    ),
                     "blocked": manager.is_blocked(alarm),
                     "key": alarm.key,
                     "next_trigger": (

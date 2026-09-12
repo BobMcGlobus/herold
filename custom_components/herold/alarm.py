@@ -255,7 +255,8 @@ class AlarmManager:
                 "Only repeating alarms can skip an occurrence — cancel the "
                 "one-shot instead"
             )
-        alarm.skip_next = True
+        # The occurrence currently armed is what "skip the next one" means.
+        alarm.skip_until = alarm.next_trigger or alarm.next_occurrence()
         self._reschedule(alarm)
         self.coordinator.hass.bus.async_fire(
             EVENT_ALARM_SKIPPED, {ATTR_ID: alarm.id, "reason": "requested"}
@@ -509,10 +510,16 @@ class AlarmManager:
             return
 
         moment = alarm.next_occurrence()
-        if moment is not None and alarm.skip_next:
-            # Look past the skipped occurrence so the sensor shows the real
-            # next ring rather than one that will not happen.
-            moment = alarm.next_occurrence(after=moment)
+        if alarm.skip_until is not None:
+            if moment is not None and moment <= alarm.skip_until:
+                # Step over exactly the occurrence that was skipped. Pinning
+                # it to a moment is what makes this idempotent: rescheduling
+                # again — on every restart, on every edit — lands on the same
+                # ring instead of walking the alarm one more day forward.
+                moment = alarm.next_occurrence(after=alarm.skip_until)
+            else:
+                # That occurrence is behind us; the skip is spent.
+                alarm.skip_until = None
         alarm.next_trigger = moment
         self._persist(alarm)
         if moment is None:
@@ -630,13 +637,6 @@ class AlarmManager:
     async def _async_ring(self, alarm: Alarm) -> None:
         """Ring once and schedule the next ring until dismissed."""
         if not alarm.enabled:
-            return
-
-        if alarm.skip_next:
-            alarm.skip_next = False
-            _LOGGER.debug("Alarm %s skipped on request", alarm.id)
-            self._reschedule(alarm)
-            self._notify_change()
             return
 
         if reason := (self.is_blocked(alarm) or self._bed_gate(alarm)):

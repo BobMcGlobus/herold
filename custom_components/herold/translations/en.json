@@ -690,6 +690,10 @@
         "id": {
           "name": "Alarm ID",
           "description": "The alarm to change."
+        },
+        "skip_next": {
+          "name": "Skip next",
+          "description": "true skips the next occurrence, false cancels a pending skip and lets the alarm ring again."
         }
       }
     },

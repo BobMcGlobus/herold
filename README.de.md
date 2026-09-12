@@ -246,6 +246,8 @@ Der Test wirft keinen Fehler, er berichtet: die Antwort enthält `media_player`,
 | normal | 45 s | 6 Durchgängen | 3× |
 | hartnäckig | 25 s | 15 Durchgängen | 1×, dann verweigert |
 
+**Eine Weckzeit überspringen** (`herold.alarm_skip_next` oder der Chip in der Karte) heftet das Überspringen an genau diese eine Weckzeit, statt ein Flag zu setzen. Ein erneutes Einplanen — und das passiert bei jedem Home-Assistant-Neustart — landet dann wieder auf derselben Weckzeit, statt noch eine zu überspringen. `herold.alarm_update` mit `skip_next: false` hebt ein gesetztes Überspringen auf; Kachel-Badge und Karte nennen das Datum, das übersprungen wird.
+
 **Nur klingeln, wenn ich im Bett liege.** `require_bed` überspringt einen Wecker — Ton *und* Sonnenaufgangsphase —, wenn der Bettsensor zur Weckzeit ein leeres Bett meldet. Standardmäßig aus, und bewusst einseitig: nur ein Sensor, der ausdrücklich „leer" sagt, darf einen Wecker verschlucken. `unknown`, `unavailable`, eine fehlende Entität oder gar kein Bettsensor klingeln trotzdem und loggen eine Warnung — ein verpasster Wecker kostet weit mehr als einer, der klingelt während du schon wach bist. Ohne Wirkung bei `follow_me`-Weckern, die per Definition nichts mit dem Bett zu tun haben.
 
 **Aufstehen beendet den Wecker.** Verlässt du das Bett, während ein Wecker klingelt, prüft oder schlummert, wird er beendet — sobald das Bett `alarm_up_seconds` lang leer bleibt (Standard 30 s, lang genug dass Umdrehen ihn nicht abbricht). `0` schaltet es ab.

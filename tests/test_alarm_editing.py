@@ -1,7 +1,9 @@
 """Editing an existing alarm — what the card's settings sheet sends."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
+from freezegun import freeze_time
 import pytest
 
 from custom_components.herold.alarm import AlarmManager
@@ -107,3 +109,121 @@ async def test_follow_me_can_be_switched_back_off(
     alarm = await _stored(manager, follow_me=True)
     await manager.async_update(alarm.id, {"follow_me": False})
     assert alarm.follow_me is False
+
+
+# -- Skipping one occurrence, and only one ---------------------------------
+
+
+DAILY = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+async def test_a_skip_does_not_walk_the_alarm_into_the_future(
+    hass, manager: AlarmManager
+) -> None:
+    """The bug that muted the alarm for four days straight.
+
+    `skip_next` used to be a bare boolean that only `_async_ring` could
+    clear. `_reschedule` stepped over "the next occurrence" whenever the
+    flag was set — and it recomputes that from *now*, so on each new day it
+    stepped over that day's ring. Home Assistant reschedules on every
+    restart (here: a nightly backup at 03:00), so the alarm moved one day
+    further every night and the ring timer was never reached to clear the
+    flag.
+    """
+    await hass.config.async_set_time_zone("UTC")
+    with freeze_time("2026-09-09 06:00:00+00:00"):  # Wednesday, before 07:00
+        alarm = await _stored(manager, days=DAILY)
+        await manager.async_skip_next(alarm.id)
+        # Wednesday is skipped, so Thursday is armed.
+        assert alarm.next_trigger == datetime(2026, 9, 10, 7, tzinfo=UTC)
+
+    # Thursday, 03:00: Home Assistant restarts and re-arms every alarm.
+    with freeze_time("2026-09-10 03:00:00+00:00"):
+        manager._reschedule(alarm)
+        assert alarm.next_trigger == datetime(2026, 9, 10, 7, tzinfo=UTC)
+
+    # And again on Friday, for good measure.
+    with freeze_time("2026-09-11 03:00:00+00:00"):
+        manager._reschedule(alarm)
+        assert alarm.next_trigger == datetime(2026, 9, 11, 7, tzinfo=UTC)
+
+
+async def test_editing_an_alarm_does_not_re_skip_it(
+    hass, manager: AlarmManager
+) -> None:
+    """Jonas edited the alarm mid-skip; it lost another day each time."""
+    await hass.config.async_set_time_zone("UTC")
+    with freeze_time("2026-09-09 06:00:00+00:00"):
+        alarm = await _stored(manager, days=DAILY)
+        await manager.async_skip_next(alarm.id)
+
+    with freeze_time("2026-09-10 06:00:00+00:00"):
+        await manager.async_update(alarm.id, {"label": "Arbeit"})
+        assert alarm.next_trigger == datetime(2026, 9, 10, 7, tzinfo=UTC)
+
+
+async def test_a_skip_really_skips_the_next_one(
+    hass, manager: AlarmManager
+) -> None:
+    """It must still do its job: the armed ring moves exactly one on."""
+    alarm = await _stored(manager, days=["mon", "tue", "wed", "thu", "fri"])
+    manager._reschedule(alarm)
+    normal = alarm.next_trigger
+    await manager.async_skip_next(alarm.id)
+    assert alarm.next_trigger is not None
+    assert normal is not None
+    assert alarm.next_trigger > normal
+    assert alarm.skip_next is True
+
+
+async def test_the_skip_clears_itself_once_it_is_past(
+    hass, manager: AlarmManager
+) -> None:
+    """A spent skip must not linger and catch a later occurrence."""
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+
+    alarm = await _stored(manager, days=["mon", "tue", "wed", "thu", "fri"])
+    alarm.skip_until = dt_util.utcnow() - timedelta(days=2)
+    manager._reschedule(alarm)
+    assert alarm.skip_until is None
+    assert alarm.skip_next is False
+
+
+async def test_a_stuck_legacy_skip_is_dropped_on_load(hass) -> None:
+    """Upgrading must un-mute an alarm, not preserve the mute.
+
+    A stored `skip_next: true` names no occurrence, so it cannot be honoured
+    correctly. Dropping it costs at most one unwanted ring; keeping it costs
+    a missed wake-up, which is what actually happened.
+    """
+    restored = Alarm.from_dict(
+        {"id": "x", "time": "07:00", "days": ["mon"], "skip_next": True}
+    )
+    assert restored.skip_until is None
+    assert restored.skip_next is False
+
+
+async def test_a_pinned_skip_round_trips_through_the_store(hass) -> None:
+    from homeassistant.util import dt as dt_util
+
+    alarm = Alarm(time="07:00", days=["mon"])
+    alarm.skip_until = dt_util.utcnow().replace(microsecond=0)
+    restored = Alarm.from_dict(alarm.to_dict())
+    assert restored.skip_until == alarm.skip_until
+
+
+async def test_a_skip_can_be_cancelled_again(
+    hass, manager: AlarmManager
+) -> None:
+    """Without a way back out, a skipped alarm looks like a working one."""
+    await hass.config.async_set_time_zone("UTC")
+    with freeze_time("2026-09-09 06:00:00+00:00"):
+        alarm = await _stored(manager, days=DAILY)
+        await manager.async_skip_next(alarm.id)
+        assert alarm.skip_next is True
+
+        await manager.async_update(alarm.id, {"skip_next": False})
+        assert alarm.skip_next is False
+        assert alarm.next_trigger == datetime(2026, 9, 9, 7, tzinfo=UTC)

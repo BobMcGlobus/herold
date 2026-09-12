@@ -6,6 +6,28 @@ README) are German — see `translations/`. Entity ids below use the English
 names; on a German instance they are the translated ones, e.g.
 `sensor.herold_naechster_wecker` for `sensor.*_next_alarm`.
 
+## 1.7.1 — A skipped alarm stayed skipped forever
+
+- **Fixes an alarm that silently stopped ringing.** "Skip the next one" set
+  a boolean that only the ring itself could clear — but rescheduling
+  stepped over the next occurrence *while the flag was still set*, and
+  Home Assistant reschedules every alarm on every restart. With a nightly
+  restart the alarm moved one day further each night, the ring timer was
+  never reached, and the flag was never cleared. One tap on skip muted the
+  alarm indefinitely, with the card still showing it as armed
+- The skip is now pinned to the one occurrence it refers to
+  (`Alarm.skip_until`), so rescheduling is idempotent: restart as often as
+  you like and the same ring stays armed. It also fixes a second, quieter
+  bug in the same code — a single skip used to swallow *two* occurrences
+- **Upgrading drops a stuck legacy skip.** A stored `skip_next: true` names
+  no occurrence, so it cannot be honoured correctly; dropping it costs at
+  most one unwanted ring, keeping it costs a missed wake-up
+- **A skip can be cancelled again**: `herold.alarm_update` accepts
+  `skip_next: false`, and the card's chip turns into "wieder klingeln
+  lassen" while a skip is pending. The tile badge and the chip both name
+  the date being skipped, so a stuck skip is visible instead of silent
+- `sensor.*_next_alarm` exposes `skip_until` per alarm
+
 ## 1.7.0 — Alarms that only ring in bed
 
 - **New per-alarm `require_bed`.** The alarm is skipped — sound and sunrise

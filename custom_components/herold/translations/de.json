@@ -690,6 +690,10 @@
         "id": {
           "name": "Wecker-ID",
           "description": "Der zu ändernde Wecker."
+        },
+        "skip_next": {
+          "name": "Nächsten überspringen",
+          "description": "true überspringt die nächste Weckzeit, false hebt ein gesetztes Überspringen wieder auf."
         }
       }
     },

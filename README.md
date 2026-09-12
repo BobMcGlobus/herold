@@ -354,6 +354,13 @@ all fifteen rings.
 occupancy counts as a reflex, and after a grace period the alarm resumes.
 Turn it off in the options if that is too strict.
 
+**Skipping one occurrence** (`herold.alarm_skip_next`, or the chip in the
+card) pins the skip to that one ring rather than setting a flag. Rescheduling
+— which happens on every Home Assistant restart — then lands on the same
+ring instead of stepping over another one. `herold.alarm_update` with
+`skip_next: false` cancels a pending skip, and both the tile badge and the
+card name the date being skipped.
+
 **Ring only when I'm in bed.** `require_bed` skips an alarm — sound *and*
 sunrise phase — when the bed sensor reports an empty bed at wake-up time.
 Off by default, and deliberately one-sided: only a sensor that positively

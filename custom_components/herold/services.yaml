@@ -375,6 +375,9 @@ alarm_update:
       example: a1b2c3d4
       selector:
         text:
+    skip_next:
+      selector:
+        boolean:
     time:
       example: "07:00"
       selector:

@@ -423,6 +423,13 @@
       } else if (action === "dismiss") {
         this._call("alarm_dismiss", { id });
         return;
+      } else if (action === "unskip") {
+        // Without this there is no way back out of a skip, and a skipped
+        // alarm looks exactly like a working one.
+        this._call("alarm_update", { id, skip_next: false });
+        this._closeEditor();
+        this._render();
+        return;
       } else if (action === "skip") {
         this._call("alarm_skip_next", { id });
         this._closeEditor();
@@ -609,7 +616,14 @@
         badges.push(["mdi:bed", "nur im Bett"]);
       }
       if (alarm.blocked) badges.push(["mdi:sleep-off", "heute blockiert"]);
-      if (alarm.skip_next) badges.push(["mdi:debug-step-over", "übersprungen"]);
+      if (alarm.skip_next) {
+        badges.push([
+          "mdi:debug-step-over",
+          alarm.skip_until
+            ? `${fmtDate(alarm.skip_until)} übersprungen`
+            : "übersprungen",
+        ]);
+      }
       if (alarm.routine) badges.push(["mdi:play-circle", "Routine"]);
       if (alarm.valid_until) {
         badges.push(["mdi:timer-sand", `bis ${fmtDate(alarm.valid_until)}`]);
@@ -958,12 +972,22 @@
             <button class="btn primary" data-action="save">Speichern</button>
           </div>
           ${
-            !isNew && draft.repeating && !draft.skip_next
-              ? `<button class="chip wide" data-action="skip"
-                   data-id="${esc(this._editing)}">
-                   <ha-icon icon="mdi:debug-step-over"></ha-icon>
-                   Nächstes Mal überspringen
-                 </button>`
+            !isNew && draft.repeating
+              ? draft.skip_next
+                ? `<button class="chip wide on" data-action="unskip"
+                     data-id="${esc(this._editing)}">
+                     <ha-icon icon="mdi:undo-variant"></ha-icon>
+                     Übersprungen${
+                       alarm?.skip_until
+                         ? ` (${esc(fmtDate(alarm.skip_until))})`
+                         : ""
+                     } — wieder klingeln lassen
+                   </button>`
+                : `<button class="chip wide" data-action="skip"
+                     data-id="${esc(this._editing)}">
+                     <ha-icon icon="mdi:debug-step-over"></ha-icon>
+                     Nächstes Mal überspringen
+                   </button>`
               : ""
           }
         </div>`;
