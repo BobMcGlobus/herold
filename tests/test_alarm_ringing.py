@@ -1,28 +1,22 @@
 """The ring loop: songs, silence on dismiss, getting up, voice snooze."""
 
-from types import SimpleNamespace
-
 from homeassistant.exceptions import HomeAssistantError
 import pytest
 
 from custom_components.herold.alarm import AlarmManager
-from custom_components.herold.alarm_output import AlarmOutput
 from custom_components.herold.const import (
     ALARM_STATUS_RINGING,
     ALARM_STATUS_SNOOZED,
     CONF_ALARM_BED_SENSOR,
     CONF_ALARM_MEDIA_PLAYER,
     CONF_ALARM_SAT_ENTITY,
-    CONF_ALARM_UP_SECONDS,
     SOUND_MODE_MEDIA,
     VOICE_ANSWER_DISMISS,
     VOICE_ANSWER_SNOOZE,
 )
 from custom_components.herold.models import Alarm
-from custom_components.herold.volume import VolumeController
 
-PLAYER = "media_player.bedroom"
-SATELLITE = "assist_satellite.bedroom"
+from .alarm_common import PLAYER, SATELLITE, AlarmCoordinator
 
 
 @pytest.fixture
@@ -54,30 +48,15 @@ async def manager(hass):
     hass.states.async_set(
         PLAYER, "idle", {"supported_features": 4, "volume_level": 0.2}
     )
+    hass.states.async_set(SATELLITE, "idle")
     notified: list[int] = []
-    coordinator = SimpleNamespace(
-        hass=hass,
-        entry=SimpleNamespace(entry_id="test"),
-        config={CONF_ALARM_MEDIA_PLAYER: PLAYER},
-        store=SimpleNamespace(alarms={}, async_schedule_save=lambda: None),
-        volume=VolumeController(hass),
-        in_bed=False,
-        describe_alarm_target=lambda alarm=None: "Bedroom",
-        add_history=lambda *args, **kwargs: None,
-        notified=notified,
-    )
-
-    async def _room(alarm=None):
-        return None
-
-    coordinator.async_get_alarm_room = _room
-    coordinator.alarm_output = AlarmOutput(coordinator)
-    instance = AlarmManager(coordinator)
+    coordinator = AlarmCoordinator(hass, {CONF_ALARM_MEDIA_PLAYER: PLAYER})
+    coordinator.notified = notified
     # Count notifications instead of dispatching to entities that do not
     # exist in this stub.
-    instance._notify_change = lambda: notified.append(1)
-    yield instance
-    await instance.async_shutdown()
+    coordinator.alarms._notify_change = lambda: notified.append(1)
+    yield coordinator.alarms
+    await coordinator.async_shutdown()
 
 
 def _add(manager: AlarmManager, **fields) -> Alarm:
@@ -114,7 +93,7 @@ async def test_a_dismiss_during_playback_still_repaints(
     alarm = _add(manager)
 
     async def _dismiss_midway(call):
-        alarm.status = "done"
+        await manager.async_dismiss(alarm.id)
 
     hass.services.async_register("media_player", "play_media", _dismiss_midway)
     manager.coordinator.notified.clear()
@@ -188,6 +167,7 @@ async def test_dismissing_stops_the_music(
         manager, sound_mode=SOUND_MODE_MEDIA, sound="https://x/song.mp3", days=["mon"]
     )
     await manager.coordinator.alarm_output.async_ring(alarm, 1)
+    alarm.status = ALARM_STATUS_RINGING
     hass.states.async_set(PLAYER, "playing", {"supported_features": 4})
     await manager.async_dismiss(alarm.id)
     await hass.async_block_till_done()
@@ -215,6 +195,7 @@ async def test_stopping_gives_the_volume_back(
         manager, sound_mode=SOUND_MODE_MEDIA, sound="https://x/song.mp3", days=["mon"]
     )
     await manager.coordinator.alarm_output.async_ring(alarm, 1)
+    alarm.status = ALARM_STATUS_RINGING
     hass.states.async_set(PLAYER, "playing", {"supported_features": 4})
     await manager.async_dismiss(alarm.id)
     await hass.async_block_till_done()
@@ -234,78 +215,6 @@ async def test_a_snooze_records_how_long_it_lasts(
     await manager.async_snooze(alarm.id, minutes=7)
     assert alarm.snooze_seconds == 420
     assert alarm.status == ALARM_STATUS_SNOOZED
-
-
-# -- Getting up -------------------------------------------------------------
-
-
-async def test_leaving_the_bed_dismisses_a_ringing_alarm(
-    hass, manager: AlarmManager
-) -> None:
-    from datetime import timedelta
-
-    from homeassistant.util import dt as dt_util
-    from pytest_homeassistant_custom_component.common import async_fire_time_changed
-
-    manager.coordinator.config |= {CONF_ALARM_UP_SECONDS: 5}
-    alarm = _add(manager, days=["mon"])
-    alarm.status = ALARM_STATUS_RINGING
-    manager.async_note_out_of_bed()
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=10))
-    await hass.async_block_till_done()
-    assert alarm.status != ALARM_STATUS_RINGING
-
-
-async def test_getting_back_into_bed_cancels_the_dismiss(
-    hass, manager: AlarmManager
-) -> None:
-    """Rolling over drops an occupancy sensor; that must not end the alarm."""
-    from datetime import timedelta
-
-    from homeassistant.util import dt as dt_util
-    from pytest_homeassistant_custom_component.common import async_fire_time_changed
-
-    manager.coordinator.config |= {CONF_ALARM_UP_SECONDS: 5}
-    alarm = _add(manager, days=["mon"])
-    alarm.status = ALARM_STATUS_RINGING
-    manager.async_note_out_of_bed()
-    manager.coordinator.in_bed = True
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=10))
-    await hass.async_block_till_done()
-    assert alarm.status == ALARM_STATUS_RINGING
-
-
-async def test_an_empty_bed_with_nothing_ringing_does_nothing(
-    hass, manager: AlarmManager
-) -> None:
-    """Getting up at 3 a.m. must not cancel tomorrow's alarm."""
-    alarm = _add(manager, days=["mon"])
-    manager.async_note_out_of_bed()
-    assert manager._up_check is None
-    assert alarm.id in manager.alarms
-
-
-async def test_the_bed_sensor_is_watched(hass) -> None:
-    """The listener is the whole feature; without it nothing else matters."""
-    from custom_components.herold.coordinator import HeroldCoordinator
-
-    entry = SimpleNamespace(entry_id="test", data={}, options={})
-    coordinator = HeroldCoordinator(hass, entry)
-    coordinator.config = {CONF_ALARM_BED_SENSOR: "binary_sensor.bed"}
-    seen: list[str] = []
-    coordinator.alarms = SimpleNamespace(
-        async_note_out_of_bed=lambda: seen.append("checked")
-    )
-    hass.states.async_set("binary_sensor.bed", "on")
-    coordinator._async_bed_changed(
-        SimpleNamespace(data={"new_state": hass.states.get("binary_sensor.bed")})
-    )
-    assert seen == []
-    hass.states.async_set("binary_sensor.bed", "off")
-    coordinator._async_bed_changed(
-        SimpleNamespace(data={"new_state": hass.states.get("binary_sensor.bed")})
-    )
-    assert seen == ["checked"]
 
 
 # -- Voice snooze -----------------------------------------------------------
@@ -434,7 +343,6 @@ async def test_without_a_bed_sensor_the_gate_gets_out_of_the_way(
     hass, manager: AlarmManager, caplog
 ) -> None:
     """Never silently swallow an alarm because a sensor was never set up."""
-    manager.coordinator.in_bed = False
     alarm = _add(manager, require_bed=True)
     assert manager._bed_gate(alarm) is None
     assert "no bed sensor is configured" in caplog.text

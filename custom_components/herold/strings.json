@@ -81,25 +81,83 @@
       },
       "alarm": {
         "title": "Alarm clock",
-        "description": "Occupancy sensors do not fire while you lie still, so tell Herold where you sleep. The speaker is preferred over the satellite because only it can play a wake-up tone. Lights come up early, blinds shortly before — an open blind is far more intrusive than a dim lamp.",
-        "data": {
-          "alarm_bed_sensor": "Bed sensor (in bed)",
-          "alarm_room": "Bedroom (used while in bed)",
-          "alarm_media_player_entity": "Alarm speaker (preferred — plays the tone)",
-          "alarm_sat_entity": "Alarm satellite (only for voice snooze)",
-          "alarm_volume_min": "Volume floor (%)",
-          "alarm_volume_max": "Volume ceiling when ignored (%)",
-          "alarm_snooze_minutes": "Snooze duration (minutes)",
-          "alarm_max_rings": "Give up after this many rings",
-          "alarm_verify_dismiss": "Only stop when you actually get up",
-          "alarm_verify_seconds": "Grace period for that check (seconds)",
-          "alarm_light_lead_minutes": "Start lights this many minutes early",
-          "alarm_cover_entities": "Blinds to open",
-          "alarm_cover_lead_minutes": "Open blinds this many minutes early",
-          "alarm_cover_position": "Blind position (%)",
-          "alarm_routine": "Good morning routine (runs after getting up)",
-          "alarm_workday_sensor": "Workday sensor",
-          "alarm_sick_entity": "Sick day toggle"
+        "description": "Presence sensors report nothing while you lie still, so tell Herold where you sleep. The speaker goes first; the satellite steps in if it stays silent. Lights come early, blinds only shortly before — an open blind is far harsher than a dimmed lamp.",
+        "sections": {
+          "output": {
+            "name": "Where it rings",
+            "data": {
+              "alarm_room": "Bedroom",
+              "alarm_media_player_entity": "Speaker",
+              "alarm_sat_entity": "Satellite",
+              "alarm_volume_min": "Starting volume (%)",
+              "alarm_volume_max": "Loudest volume when ignored (%)"
+            },
+            "data_description": {
+              "alarm_room": "Applies while you are in bed. Otherwise the alarm follows the active room.",
+              "alarm_media_player_entity": "Plays the tone or your music. If it is offline or stays silent, Herold moves on to the room's speaker and then the satellite.",
+              "alarm_sat_entity": "Speaks the wake-up message, asks about snoozing — and is a full alarm clock itself if the speaker fails.",
+              "alarm_volume_min": "Applied even if the speaker was left quieter overnight."
+            }
+          },
+          "getting_up": {
+            "name": "Getting up",
+            "data": {
+              "alarm_bed_sensor": "Bed sensor",
+              "alarm_up_seconds": "Bed empty for … seconds = up",
+              "alarm_up_entities": "Sensors that prove you are up",
+              "alarm_verify_dismiss": "Only stop when you actually get up",
+              "alarm_verify_seconds": "Pause after dismissing in bed (seconds)",
+              "alarm_relapse_minutes": "Ring again if you go back to bed within … minutes",
+              "alarm_routine": "Good morning routine"
+            },
+            "data_description": {
+              "alarm_bed_sensor": "The alarm goes silent the moment the bed empties. If the sensor drops out, its last reading stands for two minutes.",
+              "alarm_up_seconds": "The alarm is silent during this time and resumes if you lie down again. Rolling to the edge can empty a bed sensor for half a minute. 0 switches the detection off.",
+              "alarm_up_entities": "Presence or motion away from the bed, such as bathroom, hallway or kitchen. Ends the alarm without waiting — unless the bed is still occupied.",
+              "alarm_verify_dismiss": "Dismissing in bed only pauses the alarm.",
+              "alarm_relapse_minutes": "Lying down for a minute and a half counts. 0 = off.",
+              "alarm_routine": "Runs once you are really up — not if the alarm was ignored."
+            }
+          },
+          "before": {
+            "name": "Before it rings",
+            "data": {
+              "alarm_light_lead_minutes": "Sunrise starts … minutes earlier",
+              "alarm_light_brightness": "Brightness at the end of the sunrise (%)",
+              "alarm_cover_entities": "Blinds to open",
+              "alarm_cover_lead_minutes": "Open blinds … minutes earlier",
+              "alarm_cover_position": "Blind position (%)",
+              "alarm_movement_sensor": "Movement sensor in bed",
+              "alarm_smart_minutes": "May ring up to … minutes early"
+            },
+            "data_description": {
+              "alarm_light_lead_minutes": "The lights of the bedroom climb from a warm glow to the brightness below. 0 = off.",
+              "alarm_movement_sensor": "Movement marks light sleep, the best moment to be woken.",
+              "alarm_smart_minutes": "When you are restless anyway. Needs the movement sensor. 0 = always on time."
+            }
+          },
+          "controls": {
+            "name": "Controls",
+            "data": {
+              "alarm_snooze_minutes": "Snooze duration (minutes)",
+              "alarm_push": "Snooze and dismiss from the lock screen",
+              "alarm_snooze_entities": "Buttons that snooze",
+              "alarm_dismiss_entities": "Buttons that dismiss"
+            },
+            "data_description": {
+              "alarm_push": "Sends a silent notification with buttons to the phones configured for push.",
+              "alarm_snooze_entities": "Any press while the alarm rings.",
+              "alarm_dismiss_entities": "Any press while the alarm rings. The bed check still applies."
+            }
+          },
+          "days_off": {
+            "name": "Days off",
+            "description": "Only affects alarms marked as workday alarms.",
+            "data": {
+              "alarm_workday_sensor": "Workday sensor",
+              "alarm_sick_entity": "Sick day toggle"
+            }
+          }
         }
       }
     },
@@ -274,28 +332,82 @@
       },
       "alarm": {
         "title": "Alarm clock",
-        "data": {
-          "alarm_bed_sensor": "Bed sensor (in bed)",
-          "alarm_room": "Bedroom (used while in bed)",
-          "alarm_media_player_entity": "Alarm speaker (preferred — plays the tone)",
-          "alarm_sat_entity": "Alarm satellite (only for voice snooze)",
-          "alarm_volume_min": "Volume floor (%)",
-          "alarm_volume_max": "Volume ceiling when ignored (%)",
-          "alarm_snooze_minutes": "Snooze duration (minutes)",
-          "alarm_max_rings": "Give up after this many rings",
-          "alarm_verify_dismiss": "Only stop when you actually get up",
-          "alarm_verify_seconds": "Grace period for that check (seconds)",
-          "alarm_light_lead_minutes": "Start lights this many minutes early",
-          "alarm_cover_entities": "Blinds to open",
-          "alarm_cover_lead_minutes": "Open blinds this many minutes early",
-          "alarm_cover_position": "Blind position (%)",
-          "alarm_routine": "Good morning routine (runs after getting up)",
-          "alarm_workday_sensor": "Workday sensor",
-          "alarm_sick_entity": "Sick day toggle",
-          "alarm_up_seconds": "Getting up: bed empty for … seconds"
-        },
-        "data_description": {
-          "alarm_up_seconds": "How long the bed must stay empty before a ringing or snoozed alarm counts as answered. 0 disables it."
+        "sections": {
+          "output": {
+            "name": "Where it rings",
+            "data": {
+              "alarm_room": "Bedroom",
+              "alarm_media_player_entity": "Speaker",
+              "alarm_sat_entity": "Satellite",
+              "alarm_volume_min": "Starting volume (%)",
+              "alarm_volume_max": "Loudest volume when ignored (%)"
+            },
+            "data_description": {
+              "alarm_room": "Applies while you are in bed. Otherwise the alarm follows the active room.",
+              "alarm_media_player_entity": "Plays the tone or your music. If it is offline or stays silent, Herold moves on to the room's speaker and then the satellite.",
+              "alarm_sat_entity": "Speaks the wake-up message, asks about snoozing — and is a full alarm clock itself if the speaker fails.",
+              "alarm_volume_min": "Applied even if the speaker was left quieter overnight."
+            }
+          },
+          "getting_up": {
+            "name": "Getting up",
+            "data": {
+              "alarm_bed_sensor": "Bed sensor",
+              "alarm_up_seconds": "Bed empty for … seconds = up",
+              "alarm_up_entities": "Sensors that prove you are up",
+              "alarm_verify_dismiss": "Only stop when you actually get up",
+              "alarm_verify_seconds": "Pause after dismissing in bed (seconds)",
+              "alarm_relapse_minutes": "Ring again if you go back to bed within … minutes",
+              "alarm_routine": "Good morning routine"
+            },
+            "data_description": {
+              "alarm_bed_sensor": "The alarm goes silent the moment the bed empties. If the sensor drops out, its last reading stands for two minutes.",
+              "alarm_up_seconds": "The alarm is silent during this time and resumes if you lie down again. Rolling to the edge can empty a bed sensor for half a minute. 0 switches the detection off.",
+              "alarm_up_entities": "Presence or motion away from the bed, such as bathroom, hallway or kitchen. Ends the alarm without waiting — unless the bed is still occupied.",
+              "alarm_verify_dismiss": "Dismissing in bed only pauses the alarm.",
+              "alarm_relapse_minutes": "Lying down for a minute and a half counts. 0 = off.",
+              "alarm_routine": "Runs once you are really up — not if the alarm was ignored."
+            }
+          },
+          "before": {
+            "name": "Before it rings",
+            "data": {
+              "alarm_light_lead_minutes": "Sunrise starts … minutes earlier",
+              "alarm_light_brightness": "Brightness at the end of the sunrise (%)",
+              "alarm_cover_entities": "Blinds to open",
+              "alarm_cover_lead_minutes": "Open blinds … minutes earlier",
+              "alarm_cover_position": "Blind position (%)",
+              "alarm_movement_sensor": "Movement sensor in bed",
+              "alarm_smart_minutes": "May ring up to … minutes early"
+            },
+            "data_description": {
+              "alarm_light_lead_minutes": "The lights of the bedroom climb from a warm glow to the brightness below. 0 = off.",
+              "alarm_movement_sensor": "Movement marks light sleep, the best moment to be woken.",
+              "alarm_smart_minutes": "When you are restless anyway. Needs the movement sensor. 0 = always on time."
+            }
+          },
+          "controls": {
+            "name": "Controls",
+            "data": {
+              "alarm_snooze_minutes": "Snooze duration (minutes)",
+              "alarm_push": "Snooze and dismiss from the lock screen",
+              "alarm_snooze_entities": "Buttons that snooze",
+              "alarm_dismiss_entities": "Buttons that dismiss"
+            },
+            "data_description": {
+              "alarm_push": "Sends a silent notification with buttons to the phones configured for push.",
+              "alarm_snooze_entities": "Any press while the alarm rings.",
+              "alarm_dismiss_entities": "Any press while the alarm rings. The bed check still applies."
+            }
+          },
+          "days_off": {
+            "name": "Days off",
+            "description": "Only affects alarms marked as workday alarms.",
+            "data": {
+              "alarm_workday_sensor": "Workday sensor",
+              "alarm_sick_entity": "Sick day toggle"
+            }
+          }
         }
       }
     },
@@ -371,6 +483,12 @@
       },
       "alarm_test_light": {
         "name": "Test alarm light"
+      },
+      "alarm_snooze": {
+        "name": "Snooze alarm"
+      },
+      "alarm_dismiss": {
+        "name": "Dismiss alarm"
       }
     }
   },
@@ -665,7 +783,7 @@
       "fields": {
         "id": {
           "name": "Alarm ID",
-          "description": "Defaults to the currently ringing alarm."
+          "description": "Defaults to everything that is ringing."
         },
         "minutes": {
           "name": "Minutes",
@@ -675,11 +793,15 @@
     },
     "alarm_dismiss": {
       "name": "Dismiss alarm",
-      "description": "Stops the ringing alarm and arms the next occurrence.",
+      "description": "Ends the ringing alarm. While you are still in bed it only pauses and resumes unless you get up.",
       "fields": {
         "id": {
           "name": "Alarm ID",
-          "description": "Defaults to the currently ringing alarm."
+          "description": "Defaults to everything that is ringing."
+        },
+        "force": {
+          "name": "Turn off anyway",
+          "description": "Skips the check whether you are still in bed."
         }
       }
     },

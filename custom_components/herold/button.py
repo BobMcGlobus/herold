@@ -1,8 +1,11 @@
-"""Test buttons for the Herold integration.
+"""Buttons for the Herold integration.
 
 Waiting until 06:30 to discover that the speaker is muted or that the wrong
 blind opens is a bad way to learn it, so the alarm is testable on demand —
 here as buttons, in the card as chips, and via `herold.alarm_test`.
+
+Snooze and dismiss are buttons, too: that is what makes them reachable from
+any dashboard, wall switch automation or voice assistant.
 """
 
 from __future__ import annotations
@@ -41,6 +44,8 @@ async def async_setup_entry(
             HeroldTestButton(coordinator),
             HeroldAlarmTestButton(coordinator, TEST_SCOPE_SOUND),
             HeroldAlarmTestButton(coordinator, TEST_SCOPE_LIGHT),
+            HeroldAlarmSnoozeButton(coordinator),
+            HeroldAlarmDismissButton(coordinator),
         ]
     )
 
@@ -81,3 +86,33 @@ class HeroldAlarmTestButton(HeroldEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Test the alarm with the standard settings."""
         await self.coordinator.alarm_output.async_test(None, scope=self._scope)
+
+
+class HeroldAlarmSnoozeButton(HeroldEntity, ButtonEntity):
+    """Snoozes whatever is ringing."""
+
+    _attr_translation_key = "alarm_snooze"
+    _attr_icon = "mdi:alarm-snooze"
+
+    def __init__(self, coordinator: HeroldCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_alarm_snooze"
+
+    async def async_press(self) -> None:
+        """Snooze with the configured length."""
+        await self.coordinator.alarms.async_snooze()
+
+
+class HeroldAlarmDismissButton(HeroldEntity, ButtonEntity):
+    """Says "I'm awake" — with the same bed check as everywhere else."""
+
+    _attr_translation_key = "alarm_dismiss"
+    _attr_icon = "mdi:alarm-off"
+
+    def __init__(self, coordinator: HeroldCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_alarm_dismiss"
+
+    async def async_press(self) -> None:
+        """Dismiss the ringing alarm."""
+        await self.coordinator.alarms.async_dismiss()

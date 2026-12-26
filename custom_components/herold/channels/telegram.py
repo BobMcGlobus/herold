@@ -14,7 +14,9 @@ callback prefix, which the query manager resolves internally.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+import voluptuous as vol
 
 from ..const import (
     CHANNEL_TELEGRAM,
@@ -52,19 +54,13 @@ class TelegramChannel(BaseChannel):
     ) -> None:
         """Send a plain info message."""
         chat_id = self._chat_id(coordinator)
-        await coordinator.hass.services.async_call(
-            "telegram_bot",
-            "send_message",
-            {"message": notification.message, "target": chat_id},
-            blocking=True,
-        )
+        await self._async_send(coordinator, chat_id, {"message": notification.message})
 
     async def deliver_query(
         self, query: Query, coordinator: HeroldCoordinator
     ) -> None:
         """Send a query with inline buttons (yesno/choice) or as open question."""
         chat_id = self._chat_id(coordinator)
-        hass = coordinator.hass
 
         if query.mode == QUERY_MODE_YESNO:
             yes_event, no_event = get_legacy_event_names(query.callback_event)
@@ -72,41 +68,49 @@ class TelegramChannel(BaseChannel):
                 keyboard = [f"✅ Ja bitte:/{yes_event}, ❌ Nein danke:/{no_event}"]
             else:
                 keyboard = [f"✅ Ja:/{yes_event}, ❌ Nein:/{no_event}"]
-            await hass.services.async_call(
-                "telegram_bot",
-                "send_message",
-                {
-                    "message": f"🟠 {query.question}",
-                    "inline_keyboard": keyboard,
-                    "target": chat_id,
-                },
-                blocking=True,
+            await self._async_send(
+                coordinator,
+                chat_id,
+                {"message": f"🟠 {query.question}", "inline_keyboard": keyboard},
             )
         elif query.mode == QUERY_MODE_CHOICE:
             keyboard = [
                 f"{choice}:{choice_callback_data(query.id, index)}"
                 for index, choice in enumerate(query.choices or [])
             ]
-            await hass.services.async_call(
-                "telegram_bot",
-                "send_message",
-                {
-                    "message": f"🟠 {query.question}",
-                    "inline_keyboard": keyboard,
-                    "target": chat_id,
-                },
-                blocking=True,
+            await self._async_send(
+                coordinator,
+                chat_id,
+                {"message": f"🟠 {query.question}", "inline_keyboard": keyboard},
             )
         elif query.mode == QUERY_MODE_OPEN:
             await self._set_pending_question(coordinator, query.question)
-            await hass.services.async_call(
-                "telegram_bot",
-                "send_message",
-                {"message": f"❓ {query.question}", "target": chat_id},
-                blocking=True,
+            await self._async_send(
+                coordinator, chat_id, {"message": f"❓ {query.question}"}
             )
         else:
             raise ChannelUnavailable(f"Unknown query mode: {query.mode}")
+
+    @staticmethod
+    async def _async_send(
+        coordinator: HeroldCoordinator, chat_id: int, data: dict[str, Any]
+    ) -> None:
+        """Send one message to the configured chat.
+
+        ``chat_id`` replaces ``target``, which Home Assistant still accepts
+        but has deprecated and raises a repair issue for. A message the
+        schema rejects is not a HomeAssistantError and would skip every
+        fallback behind this channel, so it is turned into one.
+        """
+        try:
+            await coordinator.hass.services.async_call(
+                "telegram_bot",
+                "send_message",
+                {**data, "chat_id": chat_id},
+                blocking=True,
+            )
+        except vol.Invalid as err:
+            raise ChannelUnavailable(f"Telegram rejected the message: {err}") from err
 
     async def _set_pending_question(
         self, coordinator: HeroldCoordinator, question: str

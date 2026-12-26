@@ -81,25 +81,83 @@
       },
       "alarm": {
         "title": "Wecker",
-        "description": "Präsenzsensoren melden nichts, während du ruhig liegst — sag Herold daher, wo du schläfst. Der Lautsprecher wird dem Satelliten vorgezogen, weil nur er einen Weckton abspielen kann. Licht kommt früh, Rolladen erst kurz vorher — ein offener Rolladen ist deutlich härter als eine gedimmte Lampe.",
-        "data": {
-          "alarm_bed_sensor": "Bett-Sensor (im Bett)",
-          "alarm_room": "Schlafzimmer (gilt, solange du im Bett bist)",
-          "alarm_media_player_entity": "Wecker-Lautsprecher (bevorzugt — spielt den Ton)",
-          "alarm_sat_entity": "Wecker-Satellit (nur für Sprach-Schlummern)",
-          "alarm_volume_min": "Mindestlautstärke (%)",
-          "alarm_volume_max": "Höchstlautstärke beim Ignorieren (%)",
-          "alarm_snooze_minutes": "Schlummerdauer (Minuten)",
-          "alarm_max_rings": "Aufgeben nach so vielen Durchgängen",
-          "alarm_verify_dismiss": "Erst aus, wenn du wirklich aufstehst",
-          "alarm_verify_seconds": "Karenzzeit für diese Prüfung (Sekunden)",
-          "alarm_light_lead_minutes": "Licht so viele Minuten vorher starten",
-          "alarm_cover_entities": "Rolladen zum Öffnen",
-          "alarm_cover_lead_minutes": "Rolladen so viele Minuten vorher öffnen",
-          "alarm_cover_position": "Rolladen-Position (%)",
-          "alarm_routine": "Guten-Morgen-Routine (läuft nach dem Aufstehen)",
-          "alarm_workday_sensor": "Arbeitstag-Sensor",
-          "alarm_sick_entity": "Krankheits-Schalter"
+        "description": "Präsenzsensoren melden nichts, während du ruhig liegst — sag Herold daher, wo du schläfst. Der Lautsprecher kommt zuerst dran, der Satellit springt ein, falls er stumm bleibt. Licht kommt früh, Rollläden erst kurz vorher — ein offener Rollladen ist deutlich härter als eine gedimmte Lampe.",
+        "sections": {
+          "output": {
+            "name": "Wo er klingelt",
+            "data": {
+              "alarm_room": "Schlafzimmer",
+              "alarm_media_player_entity": "Lautsprecher",
+              "alarm_sat_entity": "Satellit",
+              "alarm_volume_min": "Anfangslautstärke (%)",
+              "alarm_volume_max": "Höchste Lautstärke beim Ignorieren (%)"
+            },
+            "data_description": {
+              "alarm_room": "Gilt, solange du im Bett bist. Sonst folgt der Wecker dem aktiven Raum.",
+              "alarm_media_player_entity": "Spielt den Ton oder deine Musik. Ist er offline oder bleibt stumm, übernimmt der Lautsprecher des Raums, danach der Satellit.",
+              "alarm_sat_entity": "Spricht die Weckansage, fragt nach dem Schlummern — und ist selbst ein vollwertiger Wecker, falls der Lautsprecher ausfällt.",
+              "alarm_volume_min": "Gilt auch dann, wenn der Lautsprecher abends leiser gestellt wurde."
+            }
+          },
+          "getting_up": {
+            "name": "Aufstehen",
+            "data": {
+              "alarm_bed_sensor": "Bett-Sensor",
+              "alarm_up_seconds": "Aufgestanden, wenn das Bett … Sekunden leer ist",
+              "alarm_up_entities": "Sensoren, die das Aufstehen beweisen",
+              "alarm_verify_dismiss": "Erst aus, wenn du wirklich aufstehst",
+              "alarm_verify_seconds": "Pause nach dem Ausschalten im Bett (Sekunden)",
+              "alarm_relapse_minutes": "Erneut wecken, wenn du dich innerhalb von … Minuten wieder hinlegst",
+              "alarm_routine": "Guten-Morgen-Routine"
+            },
+            "data_description": {
+              "alarm_bed_sensor": "Sobald das Bett leer ist, verstummt der Wecker. Fällt der Sensor aus, gilt zwei Minuten lang sein letzter Wert.",
+              "alarm_up_seconds": "In dieser Zeit ist der Wecker still und macht weiter, falls du dich wieder hinlegst. An der Bettkante meldet ein Bett-Sensor schnell mal eine halbe Minute lang „leer“. 0 schaltet die Erkennung ab.",
+              "alarm_up_entities": "Präsenz oder Bewegung abseits vom Bett, etwa Bad, Flur oder Küche. Beendet den Wecker ohne Wartezeit — außer das Bett ist noch belegt.",
+              "alarm_verify_dismiss": "Ausschalten im Bett pausiert den Wecker nur.",
+              "alarm_relapse_minutes": "Zählt ab anderthalb Minuten im Bett. 0 = aus.",
+              "alarm_routine": "Läuft, sobald du wirklich auf bist — nicht, wenn der Wecker ignoriert wurde."
+            }
+          },
+          "before": {
+            "name": "Vor dem Klingeln",
+            "data": {
+              "alarm_light_lead_minutes": "Sonnenaufgang … Minuten vorher",
+              "alarm_light_brightness": "Helligkeit am Ende des Sonnenaufgangs (%)",
+              "alarm_cover_entities": "Rollläden zum Öffnen",
+              "alarm_cover_lead_minutes": "Rollläden … Minuten vorher öffnen",
+              "alarm_cover_position": "Rollladen-Position (%)",
+              "alarm_movement_sensor": "Bewegungssensor im Bett",
+              "alarm_smart_minutes": "Darf bis zu … Minuten früher klingeln"
+            },
+            "data_description": {
+              "alarm_light_lead_minutes": "Die Lichter im Schlafzimmer steigen von warmem Glimmen bis zur Helligkeit darunter. 0 = aus.",
+              "alarm_movement_sensor": "Bewegung verrät leichten Schlaf, den besten Moment zum Wecken.",
+              "alarm_smart_minutes": "Wenn du ohnehin unruhig schläfst. Braucht den Bewegungssensor. 0 = immer pünktlich."
+            }
+          },
+          "controls": {
+            "name": "Bedienung",
+            "data": {
+              "alarm_snooze_minutes": "Schlummerdauer (Minuten)",
+              "alarm_push": "Schlummern und Ausschalten vom Sperrbildschirm",
+              "alarm_snooze_entities": "Tasten zum Schlummern",
+              "alarm_dismiss_entities": "Tasten zum Ausschalten"
+            },
+            "data_description": {
+              "alarm_push": "Schickt eine stille Mitteilung mit Knöpfen an die Handys, die für Push eingerichtet sind.",
+              "alarm_snooze_entities": "Jeder Druck, solange der Wecker klingelt.",
+              "alarm_dismiss_entities": "Jeder Druck, solange der Wecker klingelt. Die Bett-Prüfung gilt trotzdem."
+            }
+          },
+          "days_off": {
+            "name": "Freie Tage",
+            "description": "Betrifft nur Wecker, die als Arbeitstag-Wecker markiert sind.",
+            "data": {
+              "alarm_workday_sensor": "Arbeitstag-Sensor",
+              "alarm_sick_entity": "Krankheits-Schalter"
+            }
+          }
         }
       }
     },
@@ -274,28 +332,82 @@
       },
       "alarm": {
         "title": "Wecker",
-        "data": {
-          "alarm_bed_sensor": "Bett-Sensor (im Bett)",
-          "alarm_room": "Schlafzimmer (gilt, solange du im Bett bist)",
-          "alarm_media_player_entity": "Wecker-Lautsprecher (bevorzugt — spielt den Ton)",
-          "alarm_sat_entity": "Wecker-Satellit (nur für Sprach-Schlummern)",
-          "alarm_volume_min": "Mindestlautstärke (%)",
-          "alarm_volume_max": "Höchstlautstärke beim Ignorieren (%)",
-          "alarm_snooze_minutes": "Schlummerdauer (Minuten)",
-          "alarm_max_rings": "Aufgeben nach so vielen Durchgängen",
-          "alarm_verify_dismiss": "Erst aus, wenn du wirklich aufstehst",
-          "alarm_verify_seconds": "Karenzzeit für diese Prüfung (Sekunden)",
-          "alarm_light_lead_minutes": "Licht so viele Minuten vorher starten",
-          "alarm_cover_entities": "Rolladen zum Öffnen",
-          "alarm_cover_lead_minutes": "Rolladen so viele Minuten vorher öffnen",
-          "alarm_cover_position": "Rolladen-Position (%)",
-          "alarm_routine": "Guten-Morgen-Routine (läuft nach dem Aufstehen)",
-          "alarm_workday_sensor": "Arbeitstag-Sensor",
-          "alarm_sick_entity": "Krankheits-Schalter",
-          "alarm_up_seconds": "Aufgestanden: Bett leer für … Sekunden"
-        },
-        "data_description": {
-          "alarm_up_seconds": "Wie lange das Bett leer bleiben muss, damit ein klingelnder oder schlummernder Wecker als erledigt gilt. 0 schaltet es ab."
+        "sections": {
+          "output": {
+            "name": "Wo er klingelt",
+            "data": {
+              "alarm_room": "Schlafzimmer",
+              "alarm_media_player_entity": "Lautsprecher",
+              "alarm_sat_entity": "Satellit",
+              "alarm_volume_min": "Anfangslautstärke (%)",
+              "alarm_volume_max": "Höchste Lautstärke beim Ignorieren (%)"
+            },
+            "data_description": {
+              "alarm_room": "Gilt, solange du im Bett bist. Sonst folgt der Wecker dem aktiven Raum.",
+              "alarm_media_player_entity": "Spielt den Ton oder deine Musik. Ist er offline oder bleibt stumm, übernimmt der Lautsprecher des Raums, danach der Satellit.",
+              "alarm_sat_entity": "Spricht die Weckansage, fragt nach dem Schlummern — und ist selbst ein vollwertiger Wecker, falls der Lautsprecher ausfällt.",
+              "alarm_volume_min": "Gilt auch dann, wenn der Lautsprecher abends leiser gestellt wurde."
+            }
+          },
+          "getting_up": {
+            "name": "Aufstehen",
+            "data": {
+              "alarm_bed_sensor": "Bett-Sensor",
+              "alarm_up_seconds": "Aufgestanden, wenn das Bett … Sekunden leer ist",
+              "alarm_up_entities": "Sensoren, die das Aufstehen beweisen",
+              "alarm_verify_dismiss": "Erst aus, wenn du wirklich aufstehst",
+              "alarm_verify_seconds": "Pause nach dem Ausschalten im Bett (Sekunden)",
+              "alarm_relapse_minutes": "Erneut wecken, wenn du dich innerhalb von … Minuten wieder hinlegst",
+              "alarm_routine": "Guten-Morgen-Routine"
+            },
+            "data_description": {
+              "alarm_bed_sensor": "Sobald das Bett leer ist, verstummt der Wecker. Fällt der Sensor aus, gilt zwei Minuten lang sein letzter Wert.",
+              "alarm_up_seconds": "In dieser Zeit ist der Wecker still und macht weiter, falls du dich wieder hinlegst. An der Bettkante meldet ein Bett-Sensor schnell mal eine halbe Minute lang „leer“. 0 schaltet die Erkennung ab.",
+              "alarm_up_entities": "Präsenz oder Bewegung abseits vom Bett, etwa Bad, Flur oder Küche. Beendet den Wecker ohne Wartezeit — außer das Bett ist noch belegt.",
+              "alarm_verify_dismiss": "Ausschalten im Bett pausiert den Wecker nur.",
+              "alarm_relapse_minutes": "Zählt ab anderthalb Minuten im Bett. 0 = aus.",
+              "alarm_routine": "Läuft, sobald du wirklich auf bist — nicht, wenn der Wecker ignoriert wurde."
+            }
+          },
+          "before": {
+            "name": "Vor dem Klingeln",
+            "data": {
+              "alarm_light_lead_minutes": "Sonnenaufgang … Minuten vorher",
+              "alarm_light_brightness": "Helligkeit am Ende des Sonnenaufgangs (%)",
+              "alarm_cover_entities": "Rollläden zum Öffnen",
+              "alarm_cover_lead_minutes": "Rollläden … Minuten vorher öffnen",
+              "alarm_cover_position": "Rollladen-Position (%)",
+              "alarm_movement_sensor": "Bewegungssensor im Bett",
+              "alarm_smart_minutes": "Darf bis zu … Minuten früher klingeln"
+            },
+            "data_description": {
+              "alarm_light_lead_minutes": "Die Lichter im Schlafzimmer steigen von warmem Glimmen bis zur Helligkeit darunter. 0 = aus.",
+              "alarm_movement_sensor": "Bewegung verrät leichten Schlaf, den besten Moment zum Wecken.",
+              "alarm_smart_minutes": "Wenn du ohnehin unruhig schläfst. Braucht den Bewegungssensor. 0 = immer pünktlich."
+            }
+          },
+          "controls": {
+            "name": "Bedienung",
+            "data": {
+              "alarm_snooze_minutes": "Schlummerdauer (Minuten)",
+              "alarm_push": "Schlummern und Ausschalten vom Sperrbildschirm",
+              "alarm_snooze_entities": "Tasten zum Schlummern",
+              "alarm_dismiss_entities": "Tasten zum Ausschalten"
+            },
+            "data_description": {
+              "alarm_push": "Schickt eine stille Mitteilung mit Knöpfen an die Handys, die für Push eingerichtet sind.",
+              "alarm_snooze_entities": "Jeder Druck, solange der Wecker klingelt.",
+              "alarm_dismiss_entities": "Jeder Druck, solange der Wecker klingelt. Die Bett-Prüfung gilt trotzdem."
+            }
+          },
+          "days_off": {
+            "name": "Freie Tage",
+            "description": "Betrifft nur Wecker, die als Arbeitstag-Wecker markiert sind.",
+            "data": {
+              "alarm_workday_sensor": "Arbeitstag-Sensor",
+              "alarm_sick_entity": "Krankheits-Schalter"
+            }
+          }
         }
       }
     },
@@ -371,6 +483,12 @@
       },
       "alarm_test_light": {
         "name": "Weckerlicht testen"
+      },
+      "alarm_snooze": {
+        "name": "Schlummern"
+      },
+      "alarm_dismiss": {
+        "name": "Wecker aus"
       }
     }
   },
@@ -665,7 +783,7 @@
       "fields": {
         "id": {
           "name": "Wecker-ID",
-          "description": "Standard ist der aktuell klingelnde Wecker."
+          "description": "Ohne Angabe gilt es für alles, was gerade klingelt."
         },
         "minutes": {
           "name": "Minuten",
@@ -675,11 +793,15 @@
     },
     "alarm_dismiss": {
       "name": "Wecker ausschalten",
-      "description": "Beendet den klingelnden Wecker und stellt die nächste Wiederholung scharf.",
+      "description": "Beendet den klingelnden Wecker. Liegst du noch im Bett, pausiert er nur und klingelt wieder, wenn du nicht aufstehst.",
       "fields": {
         "id": {
           "name": "Wecker-ID",
-          "description": "Standard ist der aktuell klingelnde Wecker."
+          "description": "Ohne Angabe gilt es für alles, was gerade klingelt."
+        },
+        "force": {
+          "name": "Trotzdem ausschalten",
+          "description": "Überspringt die Prüfung, ob du noch im Bett liegst."
         }
       }
     },

@@ -1,7 +1,6 @@
 """Editing an existing alarm — what the card's settings sheet sends."""
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 from freezegun import freeze_time
 import pytest
@@ -10,21 +9,17 @@ from custom_components.herold.alarm import AlarmManager
 from custom_components.herold.const import DEFAULT_ALARM_MESSAGE
 from custom_components.herold.models import Alarm
 
+from .alarm_common import AlarmCoordinator
+
 
 @pytest.fixture
 async def manager(hass):
     """An alarm manager on a coordinator stub — no channels, no dispatch."""
-    coordinator = SimpleNamespace(
-        hass=hass,
-        entry=SimpleNamespace(entry_id="test"),
-        config={},
-        store=SimpleNamespace(alarms={}, async_schedule_save=lambda: None),
-    )
-    instance = AlarmManager(coordinator)
-    yield instance
+    coordinator = AlarmCoordinator(hass)
+    yield coordinator.alarms
     # Rescheduling arms real timers; leaving them behind trips the HA test
     # harness' lingering-timer check.
-    await instance.async_shutdown()
+    await coordinator.async_shutdown()
 
 
 async def _stored(manager: AlarmManager, **fields) -> Alarm:

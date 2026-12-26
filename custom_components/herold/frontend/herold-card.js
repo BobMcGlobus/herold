@@ -38,6 +38,9 @@
     alarm_triggered: { icon: "⏰", label: "Wecker klingelt" },
     alarm_snoozed: { icon: "😴", label: "Wecker geschlummert" },
     alarm_dismissed: { icon: "☀️", label: "Wecker beendet" },
+    alarm_missed: { icon: "⚠️", label: "Wecker verpasst" },
+    alarm_skipped: { icon: "⏭️", label: "Wecker ausgelassen" },
+    alarm_relapsed: { icon: "🛏️", label: "Wieder hingelegt" },
   };
 
   const STATUS_LABEL = {
@@ -335,10 +338,18 @@
       }
       return target + alarms
         .map((alarm) => {
-          const ringing = alarm.status === "ringing";
-          const buttons = ringing
-            ? `<button class="btn" data-action="alarm-snooze"
-                 data-id="${esc(alarm.id)}">😴</button>
+          // Silent for a moment is not over: "verifying" and "snoozed" need
+          // the off button too, not the one that deletes the alarm.
+          const active = ["ringing", "verifying", "snoozed"].includes(
+            alarm.status
+          );
+          const snooze =
+            active && alarm.status !== "snoozed" && alarm.can_snooze !== false
+              ? `<button class="btn" data-action="alarm-snooze"
+                   data-id="${esc(alarm.id)}">😴</button>`
+              : "";
+          const buttons = active
+            ? `${snooze}
                <button class="btn primary" data-action="alarm-dismiss"
                  data-id="${esc(alarm.id)}">✓</button>`
             : `<button class="btn danger" data-action="alarm-cancel"
@@ -348,7 +359,9 @@
             : "";
           return `
             <div class="row">
-              <span class="icon">${ringing ? "🔔" : "⏰"}</span>
+              <span class="icon">${
+                alarm.status === "snoozed" ? "😴" : active ? "🔔" : "⏰"
+              }</span>
               <div class="main">
                 <div class="text">${esc(alarm.label || alarm.time)}</div>
                 <div class="sub">${esc(alarm.schedule)}${next}</div>

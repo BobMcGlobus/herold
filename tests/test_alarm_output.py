@@ -162,13 +162,16 @@ async def test_a_refusing_player_falls_back_to_speech_when_ringing(
     hass.services.async_register("media_player", "play_media", _refuse)
     hass.services.async_register("assist_satellite", "announce", _announce)
 
+    hass.states.async_set("media_player.livingroom", "idle")
+    hass.states.async_set("assist_satellite.bed", "idle")
     alarm = Alarm(time="07:00", target="media_player.livingroom")
     output.coordinator.config = {CONF_ALARM_SAT_ENTITY: "assist_satellite.bed"}
     # A pinned player with no satellite of its own still reaches the
-    # configured one through _async_speak.
+    # configured one, tone included.
     played = await output.async_ring(alarm, 1)
     assert played is True
-    assert "falling back to speech" in caplog.text
+    assert spoken[0]["preannounce_media_id"].endswith("chime.wav")
+    assert "falling back to the next output" in caplog.text
 
 
 def test_only_televisions_are_flagged(hass) -> None:

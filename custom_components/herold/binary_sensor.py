@@ -199,6 +199,9 @@ class HeroldAlarmRingingBinarySensor(HeroldEntity, BinarySensorEntity):
             "label": alarm.label,
             "time": alarm.time,
             "rings": alarm.rings,
+            # "ringing" is audible, "verifying" is holding its breath.
+            "status": alarm.status,
+            "verify_reason": self.coordinator.alarms.verify_reason(alarm.id),
         }
 
     async def async_added_to_hass(self) -> None:

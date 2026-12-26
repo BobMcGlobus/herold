@@ -46,9 +46,15 @@
   ];
 
   const URGENCY_HINT = {
-    gentle: "Leise, weite Abstände, gibt schnell auf — 5 Snoozes.",
-    normal: "Ausgewogen: alle 45 s, 3 Snoozes.",
-    insistent: "Laut und dicht, ein einziger kurzer Snooze.",
+    gentle:
+      "Leise, alle anderthalb Minuten, gibt nach 3 Durchgängen auf. " +
+      "Schlummern, so oft du willst.",
+    normal:
+      "Alle 45 Sekunden, wird mit jedem Mal lauter und länger, bis zu " +
+      "6 Durchgänge. 3× Schlummern.",
+    insistent:
+      "Laut und dicht, bis zu 15 Durchgänge. Einmal Schlummern, danach " +
+      "hilft nur Aufstehen.",
   };
 
   const SOUND_MODES = [
@@ -89,6 +95,14 @@
     insistent: "var(--warning-color, #ff9800)",
   };
 
+  /** Not armed any more, not over yet: these get the big panel. */
+  const ACTIVE = ["ringing", "verifying", "snoozed"];
+
+  const PHASES = {
+    lights: ["mdi:weather-sunset-up", "Licht"],
+    covers: ["mdi:blinds-open", "Rollläden"],
+  };
+
   const SOUND_BASE = "/herold_static/sounds";
 
   const esc = (value) =>
@@ -111,6 +125,28 @@
       return mins ? `in ${hours} h ${mins} min` : `in ${hours} h`;
     }
     return `in ${Math.round(diff / 86400)} Tagen`;
+  };
+
+  const fmtClock = (iso) =>
+    new Date(iso).toLocaleTimeString("de-DE", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+  /** Seconds left until a moment, as m:ss. */
+  const fmtCountdown = (iso) => {
+    const left = Math.max(
+      0,
+      Math.round((new Date(iso).getTime() - Date.now()) / 1000)
+    );
+    return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  };
+
+  /** How much of a waiting period has passed, in percent. */
+  const elapsed = (iso, total) => {
+    const left = Math.max(0, (new Date(iso).getTime() - Date.now()) / 1000);
+    const span = Number(total) || left || 1;
+    return Math.min(100, Math.max(0, (1 - left / span) * 100)).toFixed(1);
   };
 
   const fmtDate = (iso) => {
@@ -189,13 +225,24 @@
       this._audio?.pause();
     }
 
+    /** Move the clocks without repainting.
+     *
+     * Rebuilding the card every second would restart its animations and
+     * swallow a tap that lands in between — at 06:30, of all times.
+     */
     _tick() {
-      // Only a running snooze needs per-second repainting; everything else
-      // changes state, and a state change repaints on its own.
-      if (!this._hass || this._editing) return;
-      if (this._alarms().some((alarm) => alarm.status === "snoozed")) {
-        this._render();
-      }
+      if (!this._hass) return;
+      const each = (selector, paint) =>
+        this.shadowRoot.querySelectorAll(selector).forEach(paint);
+      each("[data-until]", (el) => {
+        el.textContent = fmtCountdown(el.dataset.until);
+      });
+      each("[data-elapsed]", (el) => {
+        el.style.width = `${elapsed(el.dataset.elapsed, el.dataset.total)}%`;
+      });
+      each("[data-relative]", (el) => {
+        el.textContent = fmtRelative(el.dataset.relative);
+      });
     }
 
     getCardSize() {
@@ -204,15 +251,19 @@
 
     set hass(hass) {
       this._hass = hass;
-      // Never repaint underneath an open dialog: it would throw away the
-      // cursor position in whatever field is being typed into.
-      if (this._editing) return;
       const entity = this._entity();
-      const stamp = entity ? hass.states[entity]?.last_updated : null;
-      if (stamp !== this._fingerprint) {
-        this._fingerprint = stamp;
-        this._render();
-      }
+      const stamp = [
+        entity ? hass.states[entity]?.last_updated : "",
+        // A speaker going offline does not touch the alarm sensor.
+        ...this._alarms().map((alarm) => this._speakerProblem(alarm)),
+      ].join("|");
+      if (stamp === this._fingerprint) return;
+      this._fingerprint = stamp;
+      // Never repaint underneath an open dialog: it would throw away the
+      // cursor position in whatever field is being typed into. An alarm
+      // going off still has to be reachable, though.
+      if (this._editing) this._paintActiveInDialog();
+      else this._render();
     }
 
     _entity() {
@@ -237,6 +288,28 @@
 
     _alarms() {
       return this._meta().alarms || [];
+    }
+
+    _active() {
+      return this._alarms().filter((alarm) => ACTIVE.includes(alarm.status));
+    }
+
+    /** What is wrong with the speaker an alarm counts on, if anything.
+     *
+     * The evening is the time to find out — the alarm itself moves on to
+     * the next output, but that may not be the one you want to wake up to.
+     */
+    _speakerProblem(alarm) {
+      const id = alarm.target_entity;
+      if (id === undefined || alarm.enabled === false) return "";
+      if (!id) return "Kein Lautsprecher gefunden";
+      const state = this._hass.states[id]?.state;
+      if (state === undefined) return `${id} gibt es nicht mehr`;
+      if (state === "unavailable") return `${nameOf(this._hass, id)} ist offline`;
+      if (state === "unknown" && id.startsWith("media_player.")) {
+        return `${nameOf(this._hass, id)} meldet sich nicht — Ton testen`;
+      }
+      return "";
     }
 
     _cardStyle() {
@@ -423,6 +496,9 @@
       } else if (action === "dismiss") {
         this._call("alarm_dismiss", { id });
         return;
+      } else if (action === "force") {
+        this._call("alarm_dismiss", { id, force: true });
+        return;
       } else if (action === "unskip") {
         // Without this there is no way back out of a skip, and a skipped
         // alarm looks exactly like a working one.
@@ -583,20 +659,157 @@
         </div>`;
       }
       const carousel = config.layout === "carousel" ? "carousel" : "";
-      return `<div class="alarms ${carousel}">
-        ${alarms.map((alarm) => this._renderAlarm(alarm)).join("")}
-      </div>`;
+      const waiting = alarms.filter((alarm) => !ACTIVE.includes(alarm.status));
+      const next = waiting.find(
+        (alarm) => alarm.enabled !== false && alarm.next_trigger
+      );
+      return `
+        ${this._renderActives()}
+        ${
+          waiting.length
+            ? `<div class="alarms ${carousel}">
+                 ${waiting
+                   .map((alarm) => this._renderAlarm(alarm, alarm === next))
+                   .join("")}
+               </div>`
+            : ""
+        }`;
     }
 
-    _renderAlarm(alarm) {
-      const ringing = alarm.status === "ringing" || alarm.status === "verifying";
-      const snoozed = alarm.status === "snoozed";
+    // -- While it rings ----------------------------------------------------
+
+    _renderActives() {
+      const active = this._active();
+      return active.length
+        ? `<div class="actives">${active
+            .map((alarm) => this._renderActive(alarm))
+            .join("")}</div>`
+        : "";
+    }
+
+    /** Ringing, holding its breath, or snoozing: one state, one next step.
+     *
+     * Deliberately not a button that opens the settings — nobody wants a
+     * form in their face when they miss "snooze" by a centimetre.
+     */
+    _renderActive(alarm) {
+      const view = this._activeView(alarm);
+      const button = ([action, label, icon, primary]) => `
+        <button class="btn ${primary ? "primary" : ""}"
+          data-action="${action}" data-id="${esc(alarm.id)}">
+          <ha-icon icon="${icon}"></ha-icon>${label}
+        </button>`;
+      return `
+        <div class="alarm active ${view.look}" style="--hac-accent:${view.accent}">
+          <div class="ahead">
+            <div class="iconchip"><ha-icon icon="${view.icon}"></ha-icon></div>
+            <div class="atime">${esc(alarm.time)}</div>
+            <div class="alabel">${esc(alarm.label || "")}</div>
+          </div>
+          <div class="astate">
+            <span>${view.title}</span>
+            ${
+              view.countdown
+                ? `<b data-until="${esc(alarm.next_trigger)}">${fmtCountdown(
+                    alarm.next_trigger
+                  )}</b>`
+                : ""
+            }
+          </div>
+          ${
+            view.countdown
+              ? `<div class="track"><div class="fill"
+                   data-elapsed="${esc(alarm.next_trigger)}"
+                   data-total="${esc(alarm.snooze_seconds || "")}"
+                   style="width:${elapsed(
+                     alarm.next_trigger,
+                     alarm.snooze_seconds
+                   )}%"></div></div>`
+              : ""
+          }
+          ${view.text ? `<div class="asub">${view.text}</div>` : ""}
+          ${
+            view.buttons.length
+              ? `<div class="ringrow">${view.buttons.map(button).join("")}</div>`
+              : ""
+          }
+        </div>`;
+    }
+
+    _activeView(alarm) {
+      // Undefined on a backend older than the card: assume it can.
+      const snooze =
+        alarm.can_snooze === false
+          ? []
+          : [["snooze", "Schlummern", "mdi:alarm-snooze", false]];
+      const awake = ["dismiss", "Ich bin wach", "mdi:white-balance-sunny", true];
+
+      if (alarm.status === "snoozed") {
+        return {
+          look: "snoozed",
+          accent: "var(--info-color, #4fc3f7)",
+          icon: "mdi:alarm-snooze",
+          title: "Schlummert — weiter in",
+          countdown: true,
+          buttons: [awake],
+        };
+      }
+      if (alarm.status === "verifying" && alarm.verify_reason === "left_bed") {
+        return {
+          look: "verifying",
+          accent: "var(--success-color, #43a047)",
+          icon: "mdi:walk",
+          title: "Guten Morgen! Aus in",
+          countdown: true,
+          text: "Legst du dich vorher wieder hin, klingelt er weiter.",
+          buttons: [["force", "Jetzt beenden", "mdi:check", true]],
+        };
+      }
+      if (alarm.status === "verifying") {
+        const stubborn = alarm.urgency === "insistent";
+        return {
+          look: "verifying",
+          accent: "var(--warning-color, #ff9800)",
+          icon: "mdi:bed-clock",
+          title: "Du liegst noch — weiter in",
+          countdown: true,
+          text: stubborn
+            ? "Dieser Wecker geht erst aus, wenn du aufstehst."
+            : "Steh auf, dann ist Ruhe.",
+          buttons: [
+            ...snooze,
+            ...(stubborn
+              ? []
+              : [["force", "Trotzdem aus", "mdi:alarm-off", false]]),
+          ],
+        };
+      }
+      const hints = [];
+      if (this._meta().in_bed && !alarm.follow_me) {
+        hints.push("Verstummt, sobald du aufstehst.");
+      }
+      if (alarm.can_snooze === false) hints.push("Kein Schlummern mehr übrig.");
+      return {
+        look: "ringing",
+        accent: "var(--error-color, #ef5350)",
+        icon: "mdi:bell-ring",
+        title:
+          alarm.rings > 1 ? `Klingelt zum ${Number(alarm.rings)}. Mal` : "Klingelt",
+        text: hints.join(" "),
+        buttons: [...snooze, awake],
+      };
+    }
+
+    _paintActiveInDialog() {
+      const host = this._popupHost?.querySelector(".dialog-active");
+      if (host) host.innerHTML = this._renderActives();
+    }
+
+    // -- The list ----------------------------------------------------------
+
+    _renderAlarm(alarm, isNext) {
       const enabled = alarm.enabled !== false;
-      const accent = ringing
-        ? "var(--error-color, #ef5350)"
-        : snoozed
-          ? "var(--info-color, #4fc3f7)"
-          : ACCENTS[alarm.urgency] || ACCENTS.normal;
+      const accent = ACCENTS[alarm.urgency] || ACCENTS.normal;
 
       const dots = DAYS.map(
         ([key, label]) =>
@@ -630,52 +843,35 @@
       }
       if (alarm.voice_snooze) badges.push(["mdi:microphone", "Sprach-Snooze"]);
 
-      const rel =
-        enabled && !ringing && !snoozed && alarm.next_trigger
-          ? fmtRelative(alarm.next_trigger)
-          : "";
-      const sub = ringing
-        ? `Klingelt — Durchgang ${alarm.rings || 1}`
-        : [alarm.schedule, rel].filter(Boolean).join(" · ");
-
-      const controls =
-        ringing || snoozed
-          ? `<div class="ringrow">
-               ${
-                 ringing
-                   ? `<button class="btn" data-action="snooze"
-                        data-id="${esc(alarm.id)}">
-                        <ha-icon icon="mdi:snooze"></ha-icon> Schlummern
-                      </button>`
-                   : ""
-               }
-               <button class="btn primary" data-action="dismiss"
-                 data-id="${esc(alarm.id)}">Ich bin wach</button>
-             </div>`
+      const problem = this._speakerProblem(alarm);
+      const relative =
+        enabled && alarm.next_trigger
+          ? ` · <span data-relative="${esc(alarm.next_trigger)}">${fmtRelative(
+              alarm.next_trigger
+            )}</span>`
           : "";
 
       return `
-        <div class="alarm ${
-          ringing ? "ringing" : snoozed ? "snoozed" : enabled ? "" : "off"
-        }"
+        <div class="alarm ${enabled ? "" : "off"}"
           style="--hac-accent:${accent}"
           data-action="edit" data-id="${esc(alarm.id)}">
           <div class="ahead">
-            <div class="iconchip">
-              <ha-icon icon="${ringing ? "mdi:bell-ring" : "mdi:alarm"}"></ha-icon>
-            </div>
+            <div class="iconchip"><ha-icon icon="mdi:alarm"></ha-icon></div>
             <div class="atime">${esc(alarm.time)}</div>
             <div class="alabel">${esc(alarm.label || "")}</div>
           </div>
+          <button class="switch ${enabled ? "on" : ""}"
+            data-action="toggle" data-id="${esc(alarm.id)}"
+            aria-label="Wecker an/aus"></button>
+          <div class="days">${dots}</div>
+          <div class="asub">${esc(alarm.schedule)}${relative}</div>
+          ${isNext ? this._renderPhases(alarm) : ""}
           ${
-            ringing
-              ? ""
-              : `<button class="switch ${enabled ? "on" : ""}"
-                   data-action="toggle" data-id="${esc(alarm.id)}"
-                   aria-label="Wecker an/aus"></button>`
+            problem
+              ? `<div class="problem"><ha-icon icon="mdi:volume-off"></ha-icon>
+                   <span>${esc(problem)}</span></div>`
+              : ""
           }
-          ${snoozed ? this._renderSnooze(alarm) : `<div class="days">${dots}</div>`}
-          <div class="asub">${esc(sub)}</div>
           ${
             badges.length
               ? `<div class="badges">${badges
@@ -688,32 +884,26 @@
                   .join("")}</div>`
               : ""
           }
-          ${controls}
         </div>`;
+    }
+
+    /** What the next morning looks like: light, blinds, bell. */
+    _renderPhases(alarm) {
+      const phases = (alarm.phases || []).filter(({ kind }) => PHASES[kind]);
+      if (!phases.length || alarm.blocked) return "";
+      const step = (icon, label, at) => `
+        <span class="phase" title="${esc(label)}">
+          <ha-icon icon="${icon}"></ha-icon>${esc(fmtClock(at))}
+        </span>`;
+      return `<div class="phases">${[
+        ...[...phases]
+          .sort((a, b) => new Date(a.at) - new Date(b.at))
+          .map(({ kind, at }) => step(...PHASES[kind], at)),
+        step("mdi:bell", "Klingelt", alarm.next_trigger),
+      ].join('<span class="phase-line"></span>')}</div>`;
     }
 
     // -- The settings dialog ----------------------------------------------
-
-    /** A snooze is nine silent minutes; show them running out. */
-    _renderSnooze(alarm) {
-      const endsAt = new Date(alarm.next_trigger).getTime();
-      const remaining = Math.max(0, Math.round((endsAt - Date.now()) / 1000));
-      const total = alarm.snooze_seconds || remaining || 1;
-      const done = Math.min(1, Math.max(0, 1 - remaining / total));
-      const mins = Math.floor(remaining / 60);
-      const secs = String(remaining % 60).padStart(2, "0");
-      return `
-        <div class="snoozebar">
-          <div class="snoozehead">
-            <ha-icon icon="mdi:snooze"></ha-icon>
-            <span>Schlummert</span>
-            <b>${mins}:${secs}</b>
-          </div>
-          <div class="track">
-            <div class="fill" style="width:${(done * 100).toFixed(1)}%"></div>
-          </div>
-        </div>`;
-    }
 
     _renderPopup() {
       if (!this._popupHost) return;
@@ -727,6 +917,9 @@
         ? null
         : this._alarms().find((item) => item.id === this._editing);
       const accent = ACCENTS[draft.urgency] || ACCENTS.normal;
+      // Every tap on a pill rebuilds the form; the page must not jump back
+      // to the top because of it.
+      const scroll = this._popupHost.querySelector(".dialog")?.scrollTop || 0;
 
       this._popupHost.innerHTML = `
         <div class="backdrop s-${this._cardStyle()} ${
@@ -744,10 +937,12 @@
                 <ha-icon icon="mdi:close"></ha-icon>
               </button>
             </div>
+            <div class="dialog-active">${this._renderActives()}</div>
             ${this._renderForm(draft, isNew, alarm)}
           </div>
         </div>`;
       this._popupFresh = false;
+      this._popupHost.querySelector(".dialog").scrollTop = scroll;
       this._wirePopup();
     }
 
@@ -936,9 +1131,9 @@
                      <span>Nur wenn ich im Bett liege</span>
                    </label>
                    <div class="hint">
-                     Klingelt gar nicht, wenn der Bettsensor zur Weckzeit
-                     nichts meldet — auch das Licht bleibt dann aus. Ohne
-                     Bettsensor wirkungslos.
+                     Klingelt gar nicht, wenn das Bett zur Weckzeit leer
+                     ist — auch das Licht bleibt dann aus. Fällt der
+                     Bettsensor aus, klingelt er vorsichtshalber.
                    </div>`
             }
             <label class="check">
@@ -947,8 +1142,9 @@
               <span>Per Sprache schlummern</span>
             </label>
             <div class="hint">
-              Nutzt den Assist-Satelliten statt des Lautsprechers — leiser,
-              aber man kann ihn anreden.
+              Dann klingelt der Satellit statt des Lautsprechers und fragt
+              nach jedem Durchgang, ob du schlummern willst. Eigene Musik
+              kann er nicht spielen, nur den Weckton.
             </div>
           </div>
 
@@ -1312,8 +1508,8 @@
           <label>Guten-Morgen-Routine</label>
           <select data-field="routine">${routineOptions}</select>
           <div class="hint">
-            Skript oder Szene, das läuft, sobald du wirklich aufgestanden bist —
-            nicht beim ersten Schlummern.
+            Skript oder Szene, die läuft, sobald du wirklich aufgestanden bist —
+            nicht beim Schlummern und nicht, wenn du ihn verschläfst.
           </div>
         </div>
         <div class="field">
@@ -1378,12 +1574,12 @@
 
     .s-material { --hac-tile-radius: 24px; }
     ha-card.cardroot.s-material { border-radius: 28px; }
-    .s-material .alarm {
+    .s-material .alarm:not(.active) {
       position: relative;
       overflow: hidden;
       background: color-mix(in srgb, var(--hac-accent) 12%, var(--hac-card-bg));
     }
-    .s-material .alarm::before {
+    .s-material .alarm:not(.active)::before {
       content: '';
       position: absolute;
       top: -70px;
@@ -1437,6 +1633,7 @@
       box-shadow: none;
       border: none;
     }
+    .s-mirror .alarm.active { background: #000; }
     .s-mirror .alarm { border: 1px solid rgba(255, 255, 255, 0.28); }
     .s-mirror .title,
     .s-mirror .atime,
@@ -1536,16 +1733,54 @@
       cursor: pointer;
       transition: background 0.15s ease;
     }
-    .alarm:hover {
+    .alarm:not(.active):hover {
       background: color-mix(in srgb, var(--primary-text-color) 7%, var(--hac-card-bg));
     }
     .alarm.off { opacity: 0.5; }
-    .alarm.ringing {
-      animation: hac-pulse 1.4s ease-in-out infinite;
-      box-shadow: 0 0 0 2px var(--hac-accent);
+    .actives { display: grid; gap: 12px; margin-bottom: 12px; }
+    .actives:last-child { margin-bottom: 0; }
+    .dialog-active:empty { display: none; }
+    .dialog-active .actives { margin: 0; }
+    .alarm.active {
+      cursor: default;
+      gap: 12px;
+      padding: 18px;
+      background: color-mix(in srgb, var(--hac-accent) 12%, var(--hac-card-bg));
+      box-shadow: inset 0 0 0 1.5px var(--hac-accent);
     }
-    @keyframes hac-pulse {
-      50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--hac-accent) 25%, transparent); }
+    .alarm.active .ahead { padding-right: 0; }
+    .alarm.active .atime { font-size: 44px; }
+    .alarm.active .iconchip { width: 40px; height: 40px; }
+    .alarm.active .iconchip ha-icon { --mdc-icon-size: 22px; }
+    .alarm.ringing .iconchip {
+      background: var(--hac-accent);
+      color: var(--text-primary-color, #fff);
+    }
+    .alarm.ringing .iconchip ha-icon {
+      animation: hac-swing 0.9s ease-in-out infinite;
+      transform-origin: 50% 10%;
+    }
+    @keyframes hac-swing {
+      0%, 100% { transform: rotate(-14deg); }
+      50% { transform: rotate(14deg); }
+    }
+    .astate {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--primary-text-color);
+    }
+    .astate span { flex: 1; min-width: 0; }
+    .astate b {
+      font-size: 24px;
+      font-variant-numeric: tabular-nums;
+      color: var(--hac-accent);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .alarm.ringing .iconchip ha-icon, .backdrop.anim { animation: none; }
+      .fill { transition: none; }
     }
     .ahead {
       display: flex;
@@ -1627,18 +1862,30 @@
       background: color-mix(in srgb, var(--hac-accent) 14%, transparent);
     }
     .asub { font-size: 12.5px; color: var(--secondary-text-color); }
-    .alarm.snoozed { box-shadow: inset 0 0 0 1px var(--hac-accent); }
-    .snoozebar { display: flex; flex-direction: column; gap: 6px; }
-    .snoozehead {
+    .phases {
       display: flex;
       align-items: center;
       gap: 6px;
-      font-size: 12.5px;
-      color: var(--hac-accent);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: var(--secondary-text-color);
     }
-    .snoozehead ha-icon { --mdc-icon-size: 16px; }
-    .snoozehead span { flex: 1; }
-    .snoozehead b { font-variant-numeric: tabular-nums; font-size: 14px; }
+    .phase { display: inline-flex; align-items: center; gap: 4px; }
+    .phase ha-icon { --mdc-icon-size: 15px; color: var(--hac-accent); }
+    .phase-line {
+      flex: 1;
+      max-width: 48px;
+      height: 1px;
+      background: color-mix(in srgb, var(--primary-text-color) 18%, transparent);
+    }
+    .problem {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--error-color, #ef5350);
+    }
+    .problem ha-icon { --mdc-icon-size: 15px; flex: none; }
     .track {
       height: 5px;
       border-radius: 3px;
@@ -1664,8 +1911,16 @@
       background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
     }
     .badge ha-icon { --mdc-icon-size: 13px; }
-    .ringrow { display: flex; gap: 8px; margin-top: 2px; }
-    .ringrow .btn { flex: 1; }
+    .ringrow { display: flex; gap: 10px; }
+    .ringrow .btn {
+      flex: 1;
+      min-height: 54px;
+      border-radius: 16px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .ringrow .btn ha-icon { --mdc-icon-size: 21px; }
+    .s-mirror .astate, .s-mirror .astate b, .s-mirror .phases { color: #fff; }
 
     /* ---- shared controls ----------------------------------------------- */
     .btn {

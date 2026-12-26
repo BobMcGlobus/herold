@@ -38,7 +38,7 @@ Der Config Flow führt durch neun Schritte:
 5. **Chat** — optionale Telegram-Chat-ID für Nachrichten und Antwort-Buttons, optionaler Pending-Question-Helper (Legacy-Kompat für offene Fragen)
 6. **LLM** — Conversation-Agent für P0-Selbsterinnerungen plus Fallback-Agent, Schalter für sprechbare Bestätigungen und die Selbstkontrolle
 7. **Nicht stören** — optionale externe DND-Entität, interner DND-Schalter, Ruhezeiten
-8. **Wecker** — Bett-Sensor, Schlafzimmer, Wecker-Lautsprecher, Lautstärkegrenzen, Schlummer- und Aufgeben-Einstellungen, Aufsteh-Prüfung, Vorlaufzeiten für Licht und Rolladen, Guten-Morgen-Routine, Arbeitstag- und Krankheits-Sensor
+8. **Wecker** — Bett-Sensor, Schlafzimmer, Wecker-Lautsprecher, Lautstärkegrenzen, Aufsteh-Erkennung, Guten-Morgen-Routine, Sonnenaufgang und Rollläden, Taster zum Schlummern und Ausschalten, Arbeitstag- und Krankheits-Sensor
 9. **Offline** — Offline-TTS-Fallback (opt-in), Offline-Warteschlange (geplant)
 
 Alle Sektionen sind später über die Integrations-Optionen editierbar; Räume und Vorlagen können ohne Neueinrichtung hinzugefügt, bearbeitet und entfernt werden.
@@ -77,6 +77,7 @@ Alle Sektionen sind später über die Integrations-Optionen editierbar; Räume u
 | Lautstärkestufen pro Raum + Ruhezeiten | ✅ 0.9.0 |
 | Wecker mit Ramp-up, Snooze und Automation-Hooks | ✅ 1.0.0 |
 | Wecker: Wecktöne, Hartnäckigkeitsstufen, Aufsteh-Prüfung, eigene Karte | ✅ 1.2.0 |
+| Wecker: neue Aufsteh-Erkennung, Sonnenaufgang, Ausweich-Lautsprecher, Taster und Sperrbildschirm | ✅ 1.8.0 |
 | Offline-Queue, Multi-User | 🔜 Backlog |
 
 Die Release-Historie steht in [CHANGELOG.md](CHANGELOG.md).
@@ -154,8 +155,9 @@ You have access to the Herold tools (the "Herold" LLM API must be enabled):
   a time ("wenn ich das nächste Mal die Haustür öffne", "sobald die
   Waschmaschine fertig ist", "wenn es unter 5 Grad wird").
 - Use `herold_set_alarm` for alarm clocks ("stell mir einen Wecker für
-  halb sieben"). While an alarm is ringing, "aus"/"stopp" and "snooze" are
-  handled by Herold itself — do not call a tool for them.
+  halb sieben"). While an alarm is ringing, "aus", "stopp" or "ich bin
+  wach" means `herold_dismiss_alarm`; "schlummern" or "noch fünf Minuten"
+  means `herold_snooze_alarm`.
 - ALWAYS read the "confirmation" field of a tool result back to the user so
   they know something was really stored. On success=false, say clearly that
   it did NOT work.
@@ -188,6 +190,8 @@ data:
 ```
 
 **Am bequemsten über die Karte.** `custom:herold-alarm-card` aufs Dashboard: Wecker als Kacheln mit großer Uhrzeit, Wochentagsleiste, Status-Badges und Schalter. ＋ legt einen an, ein Tipp auf die Kachel öffnet die **Einstellungen als Popup** — Uhrzeit, Wiederholung (mit den Vorlagen Werktags / Wochenende / Täglich), Bezeichnung, Hartnäckigkeit, Klangquelle samt Anhören-Knopf, die Ansage, Arbeitstag- und Sprach-Snooze-Schalter, und unter „Mehr Einstellungen“ die Guten-Morgen-Routine und ein Ablaufdatum. Auf dem iPhone öffnet das Zeitfeld das native Rad.
+
+Klingelt ein Wecker, wird seine Kachel zu einem Feld mit zwei großen Knöpfen und einem Countdown für jeden Wartezustand: schlummert, liegt noch, gerade aufgestanden. Der nächste Wecker zeigt, wann Licht, Rollläden und Ton dran sind, und ein Lautsprecher, der offline ist, fällt schon am Abend vorher auf.
 
 ```yaml
 type: custom:herold-alarm-card
@@ -250,13 +254,21 @@ Der Test wirft keinen Fehler, er berichtet: die Antwort enthält `media_player`,
 
 **Nur klingeln, wenn ich im Bett liege.** `require_bed` überspringt einen Wecker — Ton *und* Sonnenaufgangsphase —, wenn der Bettsensor zur Weckzeit ein leeres Bett meldet. Standardmäßig aus, und bewusst einseitig: nur ein Sensor, der ausdrücklich „leer" sagt, darf einen Wecker verschlucken. `unknown`, `unavailable`, eine fehlende Entität oder gar kein Bettsensor klingeln trotzdem und loggen eine Warnung — ein verpasster Wecker kostet weit mehr als einer, der klingelt während du schon wach bist. Ohne Wirkung bei `follow_me`-Weckern, die per Definition nichts mit dem Bett zu tun haben.
 
-**Aufstehen beendet den Wecker.** Verlässt du das Bett, während ein Wecker klingelt, prüft oder schlummert, wird er beendet — sobald das Bett `alarm_up_seconds` lang leer bleibt (Standard 30 s, lang genug dass Umdrehen ihn nicht abbricht). `0` schaltet es ab.
+**Aufstehen beendet den Wecker.** Sobald das Bett leer ist, verstummt er, und wenn es `alarm_up_seconds` lang leer bleibt, ist er aus (Standard 45 s; `0` schaltet die Erkennung ab). Legst du dich vorher wieder hin, macht er weiter. Was in die Entscheidung einfließt:
 
-**Schlummern per Sprache** stellt jetzt eine echte Frage. Mit `voice_snooze` nutzt der Satellit `assist_satellite.ask_question` und hört auf die Antwort: „schlummern" / „snooze" / „noch fünf Minuten" verschiebt, „aus" / „ich bin wach" / „stopp" beendet. Braucht ein Home Assistant mit `assist_satellite.ask_question`; ohne das loggt der Wecker eine Warnung und klingelt normal weiter.
+- **Der Bettsensor.** Fällt er aus, gilt sein letzter Wert zwei Minuten lang weiter — ein wackeliger Sensor beendet also keinen Wecker und hält auch keinen am Laufen
+- **Sensoren, die beweisen, dass du auf bist** (optional): Anwesenheit in Bad, Flur oder Küche beendet den Wecker ohne Wartezeit — außer das Bett ist noch belegt, denn dann läuft vielleicht jemand anderes herum
+- **Schon auf?** Hast du das Bett kurz vor der Weckzeit verlassen, klingelt er einmal zur Erinnerung und gibt dann Ruhe
+
+**Ausschalten im Liegen gilt als Reflex** und pausiert den Wecker nur für `alarm_verify_seconds`. „Trotzdem aus“ in der Karte (oder `force: true` bei `herold.alarm_dismiss`) beendet ihn trotzdem — für den Tag, an dem der Sensor danebenliegt. Die ganze Prüfung lässt sich in den Optionen abschalten.
+
+**Wieder hinlegen.** Trägst du bei „Erneut klingeln, wenn du dich wieder hinlegst“ Minuten ein, kommt ein Wecker zurück, für den du schon aufgestanden warst. Standardmäßig aus.
+
+**Schlummern per Sprache** stellt eine echte Frage. Mit `voice_snooze` nutzt der Satellit `assist_satellite.ask_question` und hört auf die Antwort: „schlummern" / „snooze" / „noch fünf Minuten" verschiebt, „aus" / „ich bin wach" / „stopp" beendet. Braucht ein Home Assistant mit `assist_satellite.ask_question`; ohne das loggt der Wecker eine Warnung und klingelt normal weiter.
 
 **Songs werden gespielt, nicht neu gestartet.** Mit `sound_mode: media` oder `music_assistant` startet der Wecker den Titel einmal, spätere Durchgänge drehen nur lauter — ein erneutes `play_media` alle 45 Sekunden würde den Song neu starten oder zum nächsten springen. Die Lautstärke wird für die gesamte Weckdauer gehalten statt zwischen den Durchgängen zurückgesetzt, und Ausschalten oder Schlummern stoppt die Wiedergabe.
 
-**Die Lautstärke** bleibt zwischen einer einstellbaren Unter- und Obergrenze (Optionen → Wecker). Der erste Durchgang startet an der Untergrenze und klettert Richtung Obergrenze, solange du nicht reagierst — ein abends leise gedrehter Lautsprecher kann den Wecker also nicht mehr schlucken.
+**Die Lautstärke** bleibt zwischen einer einstellbaren Unter- und Obergrenze (Optionen → Wecker). Der erste Durchgang startet an der Untergrenze und klettert Richtung Obergrenze, solange du nicht reagierst — ein abends leise gedrehter Lautsprecher kann den Wecker also nicht mehr schlucken. Bei den mitgelieferten Tönen erklingt der Ton in späteren Durchgängen außerdem zwei- bis dreimal.
 
 **Wo er klingelt.** Ohne Vorgabe sucht Herold das Ziel selbst: im Bett → Schlafzimmer, schon auf → aktiver Raum, nichts belegt → Schlafzimmer. Das ist geraten und kann daneben liegen — der Media Player des aktiven Raums ist womöglich ein Fernseher. Zwei Felder pro Wecker überschreiben das:
 
@@ -267,17 +279,23 @@ Der Test wirft keinen Fehler, er berichtet: die Antwort enthält `media_player`,
 
 Beides steht in der Karte unter *Wo klingelt er*; dort zeigt sie auch, worauf ein automatisch aufgelöster Wecker gerade zeigt. Für einen hausweiten Standard stattdessen den Weckerlautsprecher in Optionen → Wecker setzen.
 
-Media Player mit `device_class: tv` stehen in einer eigenen Gruppe und werden markiert, wenn du sie wählst. Ein Fernseher ist ein schlechter Wecker: er schläft nachts, wacht langsam auf, und sein Streaming-Stack verweigert etliche ganz normale Audiodateien — ein Apple TV besonders. Verweigert der gewählte Player den Ton beim Klingeln, spricht der Wecker die Nachricht, statt fünfzehn Durchgänge lang stumm zu bleiben.
+Media Player mit `device_class: tv` stehen in einer eigenen Gruppe und werden markiert, wenn du sie wählst. Ein Fernseher ist ein schlechter Wecker: er schläft nachts, wacht langsam auf, und sein Streaming-Stack verweigert etliche ganz normale Audiodateien — ein Apple TV besonders.
 
-**Aufstehen wird geprüft:** Ein Dismiss, während der Bett-Sensor noch Belegung meldet, gilt als Reflex — nach einer Karenzzeit macht der Wecker weiter. In den Optionen abschaltbar, falls dir das zu streng ist.
+**Kein Wecker hängt an einem einzigen Lautsprecher.** Jeder Durchgang geht eine Liste durch: der gewählte Lautsprecher, der des Raums, dann der Satellit, der neben der Ansage auch den Ton spielt. Herold geht weiter, wenn ein Gerät offline ist, die Datei verweigert, nicht antwortet oder den Ton annimmt, ohne ihn je zu spielen.
 
-**Vor dem Ton** fährt das Licht hoch (Standard 20 Minuten vorher) und die Rolladen öffnen (Standard 5 Minuten vorher) — beide Zeiten einstellbar, `0` schaltet die Stufe ab. Die **Guten-Morgen-Routine** (Script oder Szene) läuft, wenn du wirklich aufgestanden bist, nicht beim ersten Schlummern.
+**Vor dem Ton** steigt das Licht von einem warmen Glimmen bis zur eingestellten Helligkeit (Standard 20 Minuten vorher, bis 60 %), und die Rollläden öffnen (Standard 5 Minuten vorher). `0` schaltet eine Stufe ab. Eine Lampe, die du von Hand ausmachst, bleibt aus. Die **Guten-Morgen-Routine** (Skript oder Szene) läuft, sobald du wirklich auf bist — nicht beim Schlummern und nicht nach einem Wecker, auf den niemand reagiert hat.
+
+**Ein besserer Moment.** Mit einem Bewegungssensor im Bett und „darf bis zu … Minuten früher klingeln“ klingelt der Wecker, sobald du in diesem Zeitraum unruhig wirst. Standardmäßig aus.
 
 **Arbeitswecker** mit `workday_only` werden übersprungen, wenn der Arbeitstag-Sensor aus oder der Krankheits-Schalter an ist. Einmalige und Feiertagswecker klingeln trotzdem — dafür stellt man sie ja.
 
-**Steuerung:** `herold.alarm_snooze`, `herold.alarm_dismiss`, `herold.alarm_update`, `herold.alarm_skip_next`, `herold.alarm_cancel`. Ohne `id` beziehen sich Snooze und Dismiss auf den klingelnden Wecker.
+**Schlummern und ausschalten geht von überall:** über die Karte, zwei Knopf-Entitäten (`button.*_schlummern`, `button.*_wecker_aus`), eine stille Benachrichtigung mit Knöpfen auf den Push-Handys, jeden Taster, den du in den Optionen auswählst (`button`, `event`, `input_button` oder `binary_sensor`), oder den Assistenten.
 
-**Für Automationen:** `sensor.herold_naechster_wecker` (Timestamp, dazu `target` und `in_bed`), `binary_sensor.herold_wecker_klingelt`, plus die Events `herold_alarm_set`, `herold_alarm_triggered`, `herold_alarm_snoozed`, `herold_alarm_dismissed`, `herold_alarm_skipped`, `herold_alarm_pre`.
+**Dienste:** `herold.alarm_snooze`, `herold.alarm_dismiss`, `herold.alarm_update`, `herold.alarm_skip_next`, `herold.alarm_cancel`. Ohne `id` beziehen sich Snooze und Dismiss auf den klingelnden Wecker; klingelt keiner, melden sie einen Fehler.
+
+**Neustarts.** Ein Wecker, der klingelte oder schlummerte, macht nach einem Neustart weiter. Einer, der fällig wurde, während Home Assistant aus war, klingelt innerhalb von 15 Minuten nach und gilt danach als verpasst.
+
+**Für Automationen:** `sensor.herold_naechster_wecker` (Timestamp, dazu `target` und `in_bed`), `binary_sensor.herold_wecker_klingelt`, plus die Events `herold_alarm_set`, `herold_alarm_triggered`, `herold_alarm_snoozed`, `herold_alarm_dismissed` (mit `reason`: `manual`, `got_up` oder `already_up`), `herold_alarm_skipped`, `herold_alarm_missed` (mit `reason`: `no_reaction` oder `offline`), `herold_alarm_pre`.
 
 ## Lautstärke & Ruhezeiten
 

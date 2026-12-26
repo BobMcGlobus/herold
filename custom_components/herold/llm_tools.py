@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
 from .const import (
+    ALARM_STATUS_VERIFYING,
     CONF_ENABLE_TOOL_CONFIRMATIONS,
     DEFAULT_ALARM_MESSAGE,
     DEFAULT_ENABLE_TOOL_CONFIRMATIONS,
@@ -57,9 +58,11 @@ API_PROMPT = (
     "something was really registered. If a tool returns success=false, tell "
     "the user plainly that it did NOT work and why."
     "\n\nHerold also manages the alarm clocks (herold_set_alarm, "
-    "herold_list_alarms, herold_cancel_alarm). When an alarm is ringing the "
-    "user can say 'aus'/'stopp' or 'snooze' — those are handled by Herold "
-    "itself, do not call a tool for them."
+    "herold_list_alarms, herold_cancel_alarm). While an alarm is ringing, a "
+    "bare 'aus', 'stopp' or 'ich bin wach' means the alarm: call "
+    "herold_dismiss_alarm. 'Schlummern', 'snooze' or 'noch fünf Minuten' "
+    "means herold_snooze_alarm. If either reports that nothing is ringing, "
+    "the user meant something else."
 )
 
 _WEEKDAYS = (
@@ -134,12 +137,28 @@ class HeroldAPI(llm.API):
                 ListAlarmsTool(self.coordinator),
                 SetAlarmTool(self.coordinator),
                 CancelAlarmTool(self.coordinator),
+                SnoozeAlarmTool(self.coordinator),
+                DismissAlarmTool(self.coordinator),
             ],
         )
 
 
+def _tool_result(data: dict[str, Any]) -> Any:
+    """Wrap a result the way this Home Assistant expects it.
+
+    Returning a bare dict stops working in 2027.11; the wrapper does not
+    exist yet in the oldest version Herold supports.
+    """
+    if (wrapper := getattr(llm, "ToolResult", None)) is None:
+        return data
+    return wrapper(data=data, error=data.get("success") is False)
+
+
 class HeroldTool(llm.Tool):
     """Base class holding the coordinator reference."""
+
+    # Which integration a tool belongs to; mandatory from 2027.10 on.
+    integration = DOMAIN
 
     def __init__(self, coordinator: HeroldCoordinator) -> None:
         self.coordinator = coordinator
@@ -149,10 +168,13 @@ class HeroldTool(llm.Tool):
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> dict[str, Any]:
+    ) -> Any:
         """Run the tool, mapping errors to a result the LLM can react to."""
+        return _tool_result(await self._async_run_safely(tool_input.tool_args))
+
+    async def _async_run_safely(self, tool_args: dict[str, Any]) -> dict[str, Any]:
         try:
-            return await self._run(**tool_input.tool_args)
+            return await self._run(**tool_args)
         except HomeAssistantError as err:
             return {
                 "success": False,
@@ -545,8 +567,8 @@ class CancelAlarmTool(HeroldTool):
         "Delete an alarm clock by its id ('lösch den Wecker', 'ich brauche "
         "morgen keinen Wecker'). Get the id from herold_list_alarms first; "
         "if more than one could be meant, ask which one. To silence an alarm "
-        "that is ringing right now, this is the wrong tool — the user should "
-        "say 'aus' or 'snooze' and you should not call anything."
+        "that is ringing right now, this is the wrong tool — use "
+        "herold_dismiss_alarm or herold_snooze_alarm."
     )
     parameters = vol.Schema({vol.Required("id"): str})
 
@@ -555,4 +577,60 @@ class CancelAlarmTool(HeroldTool):
             raise HomeAssistantError(f"Unknown alarm id: {kwargs['id']}")
         return self._confirm(
             {"success": True, "id": kwargs["id"]}, "Der Wecker ist gelöscht."
+        )
+
+
+class SnoozeAlarmTool(HeroldTool):
+    """Snooze the alarm that is ringing."""
+
+    name = "herold_snooze_alarm"
+    description = (
+        "Snooze the alarm that is ringing right now: 'schlummern', 'snooze', "
+        "'noch fünf Minuten', 'lass mich noch kurz'. Pass minutes only if the "
+        "user named a duration. Fails if nothing is ringing, or if the alarm "
+        "grants no more snoozes — tell the user so."
+    )
+    parameters = vol.Schema(
+        {
+            vol.Optional("minutes"): vol.All(
+                vol.Coerce(int), vol.Range(min=1, max=60)
+            )
+        }
+    )
+
+    async def _run(self, **kwargs: Any) -> dict[str, Any]:
+        alarm = await self.coordinator.alarms.async_snooze(
+            minutes=kwargs.get("minutes")
+        )
+        minutes = round(alarm.snooze_seconds / 60)
+        return self._confirm(
+            {"success": True, "id": alarm.id, "minutes": minutes},
+            f"Gut, noch {minutes} Minuten.",
+        )
+
+
+class DismissAlarmTool(HeroldTool):
+    """Turn off the alarm that is ringing."""
+
+    name = "herold_dismiss_alarm"
+    description = (
+        "Turn off the alarm that is ringing or snoozing right now: 'Wecker "
+        "aus', 'aus', 'stopp', 'ich bin wach', 'ich steh auf'. If the user is "
+        "still lying in bed the alarm only pauses and comes back unless they "
+        "get up — the result says so in 'status': 'verifying'."
+    )
+    parameters = vol.Schema({})
+
+    async def _run(self, **kwargs: Any) -> dict[str, Any]:
+        alarm = await self.coordinator.alarms.async_dismiss()
+        verifying = alarm.status == ALARM_STATUS_VERIFYING
+        return self._confirm(
+            {
+                "success": True,
+                "id": alarm.id,
+                "status": "verifying" if verifying else "off",
+            },
+            "Ist still — aber du liegst noch. Steh auf, sonst klingelt er wieder."
+            if verifying
+            else "Der Wecker ist aus. Guten Morgen!",
         )

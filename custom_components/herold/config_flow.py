@@ -10,6 +10,7 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers.selector import (
     BooleanSelector,
     EntitySelector,
@@ -32,14 +33,21 @@ from .const import (
     CONF_ALARM_COVER_ENTITIES,
     CONF_ALARM_COVER_LEAD_MINUTES,
     CONF_ALARM_COVER_POSITION,
+    CONF_ALARM_DISMISS_ENTITIES,
+    CONF_ALARM_LIGHT_BRIGHTNESS,
     CONF_ALARM_LIGHT_LEAD_MINUTES,
-    CONF_ALARM_MAX_RINGS,
     CONF_ALARM_MEDIA_PLAYER,
+    CONF_ALARM_MOVEMENT_SENSOR,
+    CONF_ALARM_PUSH,
+    CONF_ALARM_RELAPSE_MINUTES,
     CONF_ALARM_ROOM,
     CONF_ALARM_ROUTINE,
     CONF_ALARM_SAT_ENTITY,
     CONF_ALARM_SICK_ENTITY,
+    CONF_ALARM_SMART_MINUTES,
+    CONF_ALARM_SNOOZE_ENTITIES,
     CONF_ALARM_SNOOZE_MINUTES,
+    CONF_ALARM_UP_ENTITIES,
     CONF_ALARM_UP_SECONDS,
     CONF_ALARM_VERIFY_DISMISS,
     CONF_ALARM_VERIFY_SECONDS,
@@ -77,8 +85,11 @@ from .const import (
     CONF_VOLUME_QUIET,
     DEFAULT_ALARM_COVER_LEAD_MINUTES,
     DEFAULT_ALARM_COVER_POSITION,
+    DEFAULT_ALARM_LIGHT_BRIGHTNESS,
     DEFAULT_ALARM_LIGHT_LEAD_MINUTES,
-    DEFAULT_ALARM_MAX_RINGS,
+    DEFAULT_ALARM_PUSH,
+    DEFAULT_ALARM_RELAPSE_MINUTES,
+    DEFAULT_ALARM_SMART_MINUTES,
     DEFAULT_ALARM_SNOOZE_MINUTES,
     DEFAULT_ALARM_UP_SECONDS,
     DEFAULT_ALARM_VERIFY_DISMISS,
@@ -223,132 +234,164 @@ TEMPLATE_SCHEMA = vol.Schema(
     }
 )
 
+def _minutes(low: int, high: int, step: int = 1) -> NumberSelector:
+    """A number box for a duration."""
+    return NumberSelector(
+        NumberSelectorConfig(
+            min=low, max=high, step=step, mode=NumberSelectorMode.BOX
+        )
+    )
+
+
+def _entities(*domains: str, multiple: bool = False) -> EntitySelector:
+    return EntitySelector(
+        EntitySelectorConfig(domain=list(domains), multiple=multiple)
+    )
+
+
+# Anything that can be pressed: Zigbee remotes and ESPHome buttons are event
+# entities, a rocker behind the bed is a binary sensor.
+_BUTTON_DOMAINS = ("event", "binary_sensor", "input_button", "button")
+
+
+# The alarm form in the order a night goes by. The sections exist only in the
+# form; what is stored stays flat.
+ALARM_SECTIONS: dict[str, tuple[str, ...]] = {
+    "output": (
+        CONF_ALARM_ROOM,
+        CONF_ALARM_MEDIA_PLAYER,
+        CONF_ALARM_SAT_ENTITY,
+        CONF_ALARM_VOLUME_MIN,
+        CONF_ALARM_VOLUME_MAX,
+    ),
+    "getting_up": (
+        CONF_ALARM_BED_SENSOR,
+        CONF_ALARM_UP_SECONDS,
+        CONF_ALARM_UP_ENTITIES,
+        CONF_ALARM_VERIFY_DISMISS,
+        CONF_ALARM_VERIFY_SECONDS,
+        CONF_ALARM_RELAPSE_MINUTES,
+        CONF_ALARM_ROUTINE,
+    ),
+    "before": (
+        CONF_ALARM_LIGHT_LEAD_MINUTES,
+        CONF_ALARM_LIGHT_BRIGHTNESS,
+        CONF_ALARM_COVER_ENTITIES,
+        CONF_ALARM_COVER_LEAD_MINUTES,
+        CONF_ALARM_COVER_POSITION,
+        CONF_ALARM_MOVEMENT_SENSOR,
+        CONF_ALARM_SMART_MINUTES,
+    ),
+    "controls": (
+        CONF_ALARM_SNOOZE_MINUTES,
+        CONF_ALARM_PUSH,
+        CONF_ALARM_SNOOZE_ENTITIES,
+        CONF_ALARM_DISMISS_ENTITIES,
+    ),
+    "days_off": (
+        CONF_ALARM_WORKDAY_SENSOR,
+        CONF_ALARM_SICK_ENTITY,
+    ),
+}
+ALARM_KEYS = tuple(key for keys in ALARM_SECTIONS.values() for key in keys)
+# An alarm needs to know where to ring and when you are up. The rest has
+# sensible defaults and stays folded away.
+_ALARM_OPEN_SECTIONS = ("output", "getting_up")
+
+_ALARM_FIELDS: dict[Any, Any] = {
+    vol.Optional(CONF_ALARM_MEDIA_PLAYER): _entities("media_player"),
+    vol.Optional(CONF_ALARM_SAT_ENTITY): _entities("assist_satellite"),
+    # Absolute bounds — a speaker left quiet overnight must not swallow the
+    # alarm, and it may climb if it is ignored.
+    vol.Required(
+        CONF_ALARM_VOLUME_MIN, default=int(DEFAULT_ALARM_VOLUME_MIN * 100)
+    ): _VOLUME_SELECTOR,
+    vol.Required(
+        CONF_ALARM_VOLUME_MAX, default=int(DEFAULT_ALARM_VOLUME_MAX * 100)
+    ): _VOLUME_SELECTOR,
+    vol.Optional(CONF_ALARM_BED_SENSOR): _entities(
+        "binary_sensor", "input_boolean"
+    ),
+    vol.Required(
+        CONF_ALARM_UP_SECONDS, default=DEFAULT_ALARM_UP_SECONDS
+    ): _minutes(0, 300, 5),
+    vol.Optional(CONF_ALARM_UP_ENTITIES, default=[]): _entities(
+        "binary_sensor", multiple=True
+    ),
+    vol.Required(
+        CONF_ALARM_VERIFY_DISMISS, default=DEFAULT_ALARM_VERIFY_DISMISS
+    ): BooleanSelector(),
+    vol.Required(
+        CONF_ALARM_VERIFY_SECONDS, default=DEFAULT_ALARM_VERIFY_SECONDS
+    ): _minutes(15, 600, 5),
+    vol.Required(
+        CONF_ALARM_RELAPSE_MINUTES, default=DEFAULT_ALARM_RELAPSE_MINUTES
+    ): _minutes(0, 120),
+    vol.Optional(CONF_ALARM_ROUTINE): _entities("script", "scene", "automation"),
+    vol.Required(
+        CONF_ALARM_LIGHT_LEAD_MINUTES, default=DEFAULT_ALARM_LIGHT_LEAD_MINUTES
+    ): _minutes(0, 120),
+    vol.Required(
+        CONF_ALARM_LIGHT_BRIGHTNESS, default=DEFAULT_ALARM_LIGHT_BRIGHTNESS
+    ): _VOLUME_SELECTOR,
+    vol.Optional(CONF_ALARM_COVER_ENTITIES, default=[]): _entities(
+        "cover", multiple=True
+    ),
+    vol.Required(
+        CONF_ALARM_COVER_LEAD_MINUTES, default=DEFAULT_ALARM_COVER_LEAD_MINUTES
+    ): _minutes(0, 60),
+    vol.Required(
+        CONF_ALARM_COVER_POSITION, default=DEFAULT_ALARM_COVER_POSITION
+    ): _VOLUME_SELECTOR,
+    vol.Optional(CONF_ALARM_MOVEMENT_SENSOR): _entities("binary_sensor"),
+    vol.Required(
+        CONF_ALARM_SMART_MINUTES, default=DEFAULT_ALARM_SMART_MINUTES
+    ): _minutes(0, 60),
+    vol.Required(
+        CONF_ALARM_SNOOZE_MINUTES, default=DEFAULT_ALARM_SNOOZE_MINUTES
+    ): _minutes(1, 60),
+    vol.Required(CONF_ALARM_PUSH, default=DEFAULT_ALARM_PUSH): BooleanSelector(),
+    vol.Optional(CONF_ALARM_SNOOZE_ENTITIES, default=[]): _entities(
+        *_BUTTON_DOMAINS, multiple=True
+    ),
+    vol.Optional(CONF_ALARM_DISMISS_ENTITIES, default=[]): _entities(
+        *_BUTTON_DOMAINS, multiple=True
+    ),
+    vol.Optional(CONF_ALARM_WORKDAY_SENSOR): _entities("binary_sensor"),
+    vol.Optional(CONF_ALARM_SICK_ENTITY): _entities(
+        "input_boolean", "binary_sensor"
+    ),
+}
+
+
 def build_alarm_schema(rooms: list[dict[str, Any]]) -> vol.Schema:
     """Alarm options; the room dropdown lists the configured rooms."""
-    room_options = [
-        SelectOptionDict(value=room[CONF_ROOM_NAME], label=room[CONF_ROOM_NAME])
-        for room in rooms
-    ]
-    schema: dict[Any, Any] = {
-        vol.Optional(CONF_ALARM_BED_SENSOR): EntitySelector(
-            EntitySelectorConfig(domain=["binary_sensor", "input_boolean"])
-        ),
-    }
-    if room_options:
-        schema[vol.Optional(CONF_ALARM_ROOM)] = SelectSelector(
-            SelectSelectorConfig(
-                options=room_options, mode=SelectSelectorMode.DROPDOWN
-            )
+    fields = {str(marker): (marker, field) for marker, field in _ALARM_FIELDS.items()}
+    if rooms:
+        fields[CONF_ALARM_ROOM] = (
+            vol.Optional(CONF_ALARM_ROOM),
+            SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(
+                            value=room[CONF_ROOM_NAME], label=room[CONF_ROOM_NAME]
+                        )
+                        for room in rooms
+                    ],
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
         )
-    schema.update(
+    return vol.Schema(
         {
-            vol.Optional(CONF_ALARM_MEDIA_PLAYER): EntitySelector(
-                EntitySelectorConfig(domain="media_player")
-            ),
-            vol.Optional(CONF_ALARM_SAT_ENTITY): EntitySelector(
-                EntitySelectorConfig(domain="assist_satellite")
-            ),
-            # Absolute bounds — a speaker left quiet overnight must not
-            # swallow the alarm, and it may climb if it is ignored.
-            vol.Required(
-                CONF_ALARM_VOLUME_MIN,
-                default=int(DEFAULT_ALARM_VOLUME_MIN * 100),
-            ): _VOLUME_SELECTOR,
-            vol.Required(
-                CONF_ALARM_VOLUME_MAX,
-                default=int(DEFAULT_ALARM_VOLUME_MAX * 100),
-            ): _VOLUME_SELECTOR,
-            vol.Required(
-                CONF_ALARM_SNOOZE_MINUTES, default=DEFAULT_ALARM_SNOOZE_MINUTES
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=1, max=60, step=1, mode=NumberSelectorMode.BOX
-                )
-            ),
-            vol.Required(
-                CONF_ALARM_MAX_RINGS, default=DEFAULT_ALARM_MAX_RINGS
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=1, max=20, step=1, mode=NumberSelectorMode.BOX
-                )
-            ),
-            vol.Required(
-                CONF_ALARM_VERIFY_DISMISS,
-                default=DEFAULT_ALARM_VERIFY_DISMISS,
-            ): BooleanSelector(),
-            vol.Required(
-                CONF_ALARM_VERIFY_SECONDS,
-                default=DEFAULT_ALARM_VERIFY_SECONDS,
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=15, max=600, step=5, mode=NumberSelectorMode.BOX
-                )
-            ),
-            vol.Required(
-                CONF_ALARM_UP_SECONDS,
-                default=DEFAULT_ALARM_UP_SECONDS,
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=0, max=300, step=5, mode=NumberSelectorMode.BOX
-                )
-            ),
-            vol.Required(
-                CONF_ALARM_LIGHT_LEAD_MINUTES,
-                default=DEFAULT_ALARM_LIGHT_LEAD_MINUTES,
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=0, max=120, step=1, mode=NumberSelectorMode.BOX
-                )
-            ),
-            vol.Optional(CONF_ALARM_COVER_ENTITIES, default=[]): EntitySelector(
-                EntitySelectorConfig(domain="cover", multiple=True)
-            ),
-            vol.Required(
-                CONF_ALARM_COVER_LEAD_MINUTES,
-                default=DEFAULT_ALARM_COVER_LEAD_MINUTES,
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=0, max=60, step=1, mode=NumberSelectorMode.BOX
-                )
-            ),
-            vol.Required(
-                CONF_ALARM_COVER_POSITION,
-                default=DEFAULT_ALARM_COVER_POSITION,
-            ): _VOLUME_SELECTOR,
-            vol.Optional(CONF_ALARM_ROUTINE): EntitySelector(
-                EntitySelectorConfig(domain=["script", "scene", "automation"])
-            ),
-            vol.Optional(CONF_ALARM_WORKDAY_SENSOR): EntitySelector(
-                EntitySelectorConfig(domain="binary_sensor")
-            ),
-            vol.Optional(CONF_ALARM_SICK_ENTITY): EntitySelector(
-                EntitySelectorConfig(domain=["input_boolean", "binary_sensor"])
-            ),
+            vol.Required(name): section(
+                vol.Schema(dict(fields[key] for key in keys if key in fields)),
+                {"collapsed": name not in _ALARM_OPEN_SECTIONS},
+            )
+            for name, keys in ALARM_SECTIONS.items()
         }
     )
-    return vol.Schema(schema)
 
-
-ALARM_KEYS = (
-    CONF_ALARM_BED_SENSOR,
-    CONF_ALARM_ROOM,
-    CONF_ALARM_SAT_ENTITY,
-    CONF_ALARM_MEDIA_PLAYER,
-    CONF_ALARM_VOLUME_MIN,
-    CONF_ALARM_VOLUME_MAX,
-    CONF_ALARM_SNOOZE_MINUTES,
-    CONF_ALARM_MAX_RINGS,
-    CONF_ALARM_VERIFY_DISMISS,
-    CONF_ALARM_VERIFY_SECONDS,
-    CONF_ALARM_UP_SECONDS,
-    CONF_ALARM_LIGHT_LEAD_MINUTES,
-    CONF_ALARM_COVER_ENTITIES,
-    CONF_ALARM_COVER_LEAD_MINUTES,
-    CONF_ALARM_COVER_POSITION,
-    CONF_ALARM_ROUTINE,
-    CONF_ALARM_WORKDAY_SENSOR,
-    CONF_ALARM_SICK_ENTITY,
-)
 
 # Volumes are stored as 0..1 fractions but shown as percent.
 ALARM_PERCENT_KEYS = (CONF_ALARM_VOLUME_MIN, CONF_ALARM_VOLUME_MAX)
@@ -413,8 +456,10 @@ def _level_to_percent(value: Any) -> float | None:
 
 
 def _alarm_from_form(user_input: dict[str, Any]) -> dict[str, Any]:
-    """Store alarm volumes as 0..1 fractions; the form shows percent."""
-    data = dict(user_input)
+    """Flatten the form's sections and store volumes as 0..1 fractions."""
+    data = {
+        key: value for part in user_input.values() for key, value in part.items()
+    }
     for key in ALARM_PERCENT_KEYS:
         if key in data:
             data[key] = _percent_to_level(data[key])
@@ -422,7 +467,7 @@ def _alarm_from_form(user_input: dict[str, Any]) -> dict[str, Any]:
 
 
 def _alarm_form_values(config: dict[str, Any]) -> dict[str, Any]:
-    """Prefill the alarm form, converting fractions back to percent."""
+    """Prefill the alarm form: percent volumes, sorted into its sections."""
     values = {key: config[key] for key in ALARM_KEYS if key in config}
     for key in ALARM_PERCENT_KEYS:
         percent = _level_to_percent(values.get(key))
@@ -430,7 +475,10 @@ def _alarm_form_values(config: dict[str, Any]) -> dict[str, Any]:
             values.pop(key, None)
         else:
             values[key] = percent
-    return values
+    return {
+        name: {key: values[key] for key in keys if key in values}
+        for name, keys in ALARM_SECTIONS.items()
+    }
 
 
 def _room_form_values(room: dict[str, Any]) -> dict[str, Any]:

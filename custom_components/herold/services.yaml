@@ -509,6 +509,10 @@ alarm_dismiss:
       example: a1b2c3d4
       selector:
         text:
+    force:
+      default: false
+      selector:
+        boolean:
 
 alarm_test:
   fields:

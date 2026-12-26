@@ -220,15 +220,10 @@ CONF_ALARM_BED_SENSOR: Final = "alarm_bed_sensor"
 CONF_ALARM_ROOM: Final = "alarm_room"
 CONF_ALARM_SAT_ENTITY: Final = "alarm_sat_entity"
 CONF_ALARM_MEDIA_PLAYER: Final = "alarm_media_player_entity"
-CONF_ALARM_MAX_RINGS: Final = "alarm_max_rings"
 CONF_ALARM_LIGHT_ENTITIES: Final = "alarm_light_entities"
 
 DEFAULT_ALARM_SNOOZE_MINUTES: Final = 9
-DEFAULT_ALARM_MAX_RINGS: Final = 5
 ALARM_RING_INTERVAL_SECONDS: Final = 45
-
-# Volume ramp across repeated rings (fractions of the loud level)
-ALARM_RAMP: Final = (0.35, 0.55, 0.75, 0.9, 1.0)
 
 # --- Alarm volume ---------------------------------------------------------
 # Absolute bounds, independent of the room's "loud" level: a speaker left at
@@ -253,6 +248,7 @@ URGENCY_PROFILES: Final = {
         "max_rings": 3,
         "snoozes": 99,
         "ramp": (0.15, 0.3, 0.45),
+        "tones": (1,),
         "snooze_shrink": False,
     },
     URGENCY_NORMAL: {
@@ -260,6 +256,7 @@ URGENCY_PROFILES: Final = {
         "max_rings": 6,
         "snoozes": 3,
         "ramp": (0.25, 0.45, 0.65, 0.8, 0.9, 1.0),
+        "tones": (1, 2, 3),
         "snooze_shrink": False,
     },
     URGENCY_INSISTENT: {
@@ -267,6 +264,7 @@ URGENCY_PROFILES: Final = {
         "max_rings": 15,
         "snoozes": 1,
         "ramp": (0.5, 0.7, 0.85, 1.0),
+        "tones": (2, 3),
         "snooze_shrink": True,
     },
 }
@@ -319,26 +317,91 @@ CONF_ALARM_LIGHT_LEAD_MINUTES: Final = "alarm_light_lead_minutes"
 CONF_ALARM_COVER_LEAD_MINUTES: Final = "alarm_cover_lead_minutes"
 CONF_ALARM_COVER_ENTITIES: Final = "alarm_cover_entities"
 CONF_ALARM_COVER_POSITION: Final = "alarm_cover_position"
+CONF_ALARM_LIGHT_BRIGHTNESS: Final = "alarm_light_brightness"
 DEFAULT_ALARM_LIGHT_LEAD_MINUTES: Final = 20
 DEFAULT_ALARM_COVER_LEAD_MINUTES: Final = 5
 DEFAULT_ALARM_COVER_POSITION: Final = 60
+DEFAULT_ALARM_LIGHT_BRIGHTNESS: Final = 60
+# Candle light to neutral white: warm enough at the start not to startle.
+SUNRISE_KELVIN: Final = (2000, 4000)
+SUNRISE_STEPS: Final = 20
+
+# --- Smart wake window ----------------------------------------------------
+# Movement in bed shortly before the alarm means light sleep — the best
+# moment to be woken. 0 minutes = off.
+CONF_ALARM_MOVEMENT_SENSOR: Final = "alarm_movement_sensor"
+CONF_ALARM_SMART_MINUTES: Final = "alarm_smart_minutes"
+DEFAULT_ALARM_SMART_MINUTES: Final = 0
+# One twitch is not light sleep; this many movements within the span are.
+SMART_MOVEMENTS: Final = 2
+SMART_MOVEMENT_SPAN_SECONDS: Final = 180
+
+# --- Controls while ringing -----------------------------------------------
+CONF_ALARM_PUSH: Final = "alarm_push"
+DEFAULT_ALARM_PUSH: Final = True
+CONF_ALARM_SNOOZE_ENTITIES: Final = "alarm_snooze_entities"
+CONF_ALARM_DISMISS_ENTITIES: Final = "alarm_dismiss_entities"
+PUSH_ACTION_SNOOZE: Final = "HEROLD_ALARM_SNOOZE_"
+PUSH_ACTION_DISMISS: Final = "HEROLD_ALARM_DISMISS_"
+EVENT_NOTIFICATION_ACTION: Final = "mobile_app_notification_action"
 
 # --- Getting up verification ---------------------------------------------
 CONF_ALARM_VERIFY_DISMISS: Final = "alarm_verify_dismiss"
 CONF_ALARM_VERIFY_SECONDS: Final = "alarm_verify_seconds"
 DEFAULT_ALARM_VERIFY_DISMISS: Final = True
 DEFAULT_ALARM_VERIFY_SECONDS: Final = 60
-# How long the bed must stay empty before "he got up" is believed. Short
-# enough to stop the noise quickly, long enough that rolling over does not
-# cancel the alarm.
+# How long the bed must stay empty before "they got up" is believed. The
+# noise stops the moment the bed empties, so this costs no comfort — it only
+# decides how long a roll to the bed's edge is given to turn out as one.
+# Load cells report an empty bed for up to half a minute then.
 CONF_ALARM_UP_SECONDS: Final = "alarm_up_seconds"
-DEFAULT_ALARM_UP_SECONDS: Final = 30
+DEFAULT_ALARM_UP_SECONDS: Final = 45
+# Motion or presence away from the bed: proof of having got up that needs no
+# waiting period.
+CONF_ALARM_UP_ENTITIES: Final = "alarm_up_entities"
+# Lying down again this soon after getting up starts the alarm over. 0 = off.
+CONF_ALARM_RELAPSE_MINUTES: Final = "alarm_relapse_minutes"
+DEFAULT_ALARM_RELAPSE_MINUTES: Final = 0
+# Sitting down to put on socks is not going back to sleep.
+RELAPSE_SETTLE_SECONDS: Final = 90
+# A bed sensor that drops off the network says nothing about the bed; its
+# last real reading stands for this long.
+BED_DROPOUT_SECONDS: Final = 120
+# Left the bed this recently before the alarm = up already. Any longer and
+# they may just as well be asleep on the couch, where the alarm must ring on.
+UP_ALREADY_MINUTES: Final = 90
+# The backup alarm of somebody who is up does not repeat the good-morning
+# routine if it has run within this span.
+ROUTINE_ONCE_HOURS: Final = 3
+# A trip to the bathroom during a snooze is not getting up.
+SNOOZE_UP_SECONDS: Final = 180
+
+# Why an alarm is being held silent while it is verified.
+VERIFY_IN_BED: Final = "in_bed"
+VERIFY_LEFT_BED: Final = "left_bed"
+
+# How an alarm ended; part of the dismissed event and the history.
+DISMISS_MANUAL: Final = "manual"
+DISMISS_GOT_UP: Final = "got_up"
+DISMISS_ALREADY_UP: Final = "already_up"
+
+# A ring missed by a restart is made up for within this window. Beyond it,
+# ringing would only be confusing — it is reported as missed instead.
+ALARM_CATCH_UP_MINUTES: Final = 15
 
 # Sound modes that play something long. A tone is re-triggered on every
 # ring; a song must not be, or it restarts every 45 seconds.
 CONTINUOUS_SOUND_MODES: Final = ("media", "music_assistant")
 # Player states that mean "still playing what we started".
 PLAYING_STATES: Final = ("playing", "buffering")
+# How long a player without a known state gets to prove that it plays.
+PLAYBACK_CONFIRM_SECONDS: Final = 5.0
+# Upper bound for letting a tone finish before the message is spoken.
+TONE_FINISH_SECONDS: Final = 15.0
+TONE_START_SECONDS: Final = 2.0
+# A service call that has not returned by now is not going to.
+OUTPUT_TIMEOUT_SECONDS: Final = 60
+PLAYBACK_POLL_SECONDS: Final = 0.25
 
 # Voice snooze answers, matched by assist_satellite.ask_question.
 VOICE_ANSWER_SNOOZE: Final = "snooze"
@@ -390,6 +453,7 @@ EVENT_ALARM_TRIGGERED: Final = "herold_alarm_triggered"
 EVENT_ALARM_SNOOZED: Final = "herold_alarm_snoozed"
 EVENT_ALARM_DISMISSED: Final = "herold_alarm_dismissed"
 EVENT_ALARM_SKIPPED: Final = "herold_alarm_skipped"
+EVENT_ALARM_MISSED: Final = "herold_alarm_missed"
 EVENT_ALARM_PRE: Final = "herold_alarm_pre"
 
 ATTR_TIME: Final = "time"
@@ -411,6 +475,7 @@ ATTR_SKIP_NEXT: Final = "skip_next"
 ATTR_WORKDAY_ONLY: Final = "workday_only"
 ATTR_VALID_UNTIL: Final = "valid_until"
 ATTR_ENABLED: Final = "enabled"
+ATTR_FORCE: Final = "force"
 ATTR_SCOPE: Final = "scope"
 ATTR_QUERY: Final = "query"
 ATTR_MEDIA_TYPE: Final = "media_type"

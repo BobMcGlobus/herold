@@ -52,9 +52,8 @@ The config flow walks through nine steps:
    toggles for speakable confirmations and the self-check
 7. **DND** — optional external DND entity, internal DND switch, quiet hours
 8. **Alarm clock** — bed sensor, bedroom, alarm speaker, volume bounds,
-   snooze and give-up settings, getting-up verification, pre-alarm lead
-   times for lights and blinds, good-morning routine, workday and
-   sick-day sensors
+   getting-up detection, good-morning routine, sunrise and blinds, snooze
+   and dismiss buttons, workday and sick-day sensors
 9. **Offline** — offline TTS fallback (opt-in), offline queue (planned)
 
 Every section stays editable through the integration options; rooms and
@@ -93,6 +92,7 @@ templates can be added, edited and removed without re-running setup.
 | Per-room volume levels plus quiet hours | ✅ 0.9.0 |
 | Alarm clock with ramp-up, snooze and automation hooks | ✅ 1.0.0 |
 | Alarm clock: wake sounds, urgency levels, get-up verification, standalone card | ✅ 1.2.0 |
+| Alarm clock: reworked getting-up detection, sunrise, fallback speakers, buttons and lock screen | ✅ 1.8.0 |
 | Offline queue, multi-user | 🔜 backlog |
 
 The release history lives in [CHANGELOG.md](CHANGELOG.md).
@@ -170,6 +170,7 @@ agent under *Voice assistants → agent → LLM APIs*. Tools:
 | `herold_remind_when` | state-triggered reminder |
 | `herold_cancel` | cancel a reminder, watch or query |
 | `herold_set_alarm` / `herold_list_alarms` / `herold_cancel_alarm` | alarm clock |
+| `herold_snooze_alarm` / `herold_dismiss_alarm` | the alarm that is ringing right now |
 
 Every tool returns a ready-to-speak `confirmation` sentence that the tool
 description requires the agent to read back, so the user always hears whether
@@ -196,8 +197,9 @@ You have access to the Herold tools (the "Herold" LLM API must be enabled):
   a time ("wenn ich das nächste Mal die Haustür öffne", "sobald die
   Waschmaschine fertig ist", "wenn es unter 5 Grad wird").
 - Use `herold_set_alarm` for alarm clocks ("stell mir einen Wecker für
-  halb sieben"). While an alarm is ringing, "aus"/"stopp" and "snooze" are
-  handled by Herold itself — do not call a tool for them.
+  halb sieben"). While an alarm is ringing, "aus", "stopp" or "ich bin
+  wach" means `herold_dismiss_alarm`; "schlummern" or "noch fünf Minuten"
+  means `herold_snooze_alarm`.
 - ALWAYS read the "confirmation" field of a tool result back to the user so
   they know something was really stored. On success=false, say clearly that
   it did NOT work.
@@ -242,6 +244,11 @@ repeat (with Weekdays / Weekend / Daily presets), label, urgency, sound
 source with an audition button, the spoken message, workday and voice-snooze
 flags, and under "more settings" the good-morning routine and an expiry date.
 On iOS the time field opens the native wheel.
+
+While an alarm rings, its tile turns into a panel with two big buttons and a
+countdown for every waiting state: snoozing, still in bed, just got up. The
+next alarm shows when the light, the blinds and the bell are due, and a
+speaker that is offline is flagged the evening before.
 
 ```yaml
 type: custom:herold-alarm-card
@@ -327,7 +334,8 @@ the reason it did not.
 
 **Volume** stays between a configurable floor and ceiling (options → alarm
 clock). Ring one starts at the floor and climbs towards the ceiling as the
-alarm is ignored — a speaker left quiet overnight cannot swallow it.
+alarm is ignored — a speaker left quiet overnight cannot swallow it. With
+the built-in tones, later rings also sound the tone two or three times.
 
 **Where it rings.** Without any hint, Herold resolves a target itself: in
 bed → the bedroom, already up → the active room, nothing occupied → the
@@ -346,13 +354,34 @@ house-wide default instead, set the alarm speaker in options → alarm clock.
 Media players with `device_class: tv` are listed in a separate group and
 flagged when picked. A television is a poor alarm: it sleeps at night, wakes
 slowly, and its streaming stack refuses plenty of ordinary audio files — an
-Apple TV in particular. If the chosen player refuses the tone at ring time,
-the alarm falls back to speaking the message rather than staying silent for
-all fifteen rings.
+Apple TV in particular.
 
-**Getting up is verified**: a dismiss while the bed sensor still reports
-occupancy counts as a reflex, and after a grace period the alarm resumes.
-Turn it off in the options if that is too strict.
+**No alarm hinges on one speaker.** Every ring works down a list: the chosen
+speaker, the room's speaker, then the satellite, which plays the tone as
+well as the message. Herold moves on when an output is offline, refuses the
+file, does not answer, or accepts the sound without ever playing it.
+
+**Getting up ends it.** The alarm goes silent the moment the bed empties, and
+is over once it has stayed empty for `alarm_up_seconds` (default 45 s; `0`
+switches the detection off). Lie down again before that and it carries on.
+What feeds the decision:
+
+- **The bed sensor.** If it drops out, its last reading stands for two
+  minutes, so a flaky sensor neither ends an alarm nor keeps it going
+- **Sensors that prove you are up** (optional): presence in the bathroom,
+  hallway or kitchen ends the alarm without waiting — unless the bed is
+  still occupied, because that may be somebody else walking around
+- **Already up?** If you left the bed shortly before the alarm, it rings once
+  as a reminder and does not nag
+
+**Dismissing in bed is a reflex**, so it only pauses the alarm for
+`alarm_verify_seconds`. "Trotzdem aus" in the card (or `force: true` on
+`herold.alarm_dismiss`) ends it anyway, for the day the sensor is wrong. The
+whole check can be turned off in the options.
+
+**Going back to bed.** Set "ring again if you go back to bed" to a number of
+minutes and an alarm you got up for returns when you lie down again within
+that time. Off by default.
 
 **Skipping one occurrence** (`herold.alarm_skip_next`, or the chip in the
 card) pins the skip to that one ring rather than setting a flag. Rescheduling
@@ -369,11 +398,6 @@ entity or no bed sensor at all all ring anyway and log a warning, because a
 missed alarm costs far more than one that rings while you are already up.
 Ignored for `follow_me` alarms, which are by definition not about the bed.
 
-**Getting up also ends it.** Leaving the bed while an alarm is ringing,
-verifying or snoozed dismisses it, once the bed has stayed empty for
-`alarm_up_seconds` (default 30 s — long enough that rolling over does not
-cancel the alarm). Set it to `0` to switch that off.
-
 **Voice snooze** asks a real question. With `voice_snooze` the satellite
 uses `assist_satellite.ask_question` and listens for the answer:
 "schlummern" / "snooze" / "noch fünf Minuten" snoozes, "aus" / "ich bin
@@ -387,23 +411,42 @@ it up — re-issuing playback every 45 seconds would restart the song or skip
 to the next one. The volume is held for the whole alarm instead of being
 restored between rings, and dismissing or snoozing stops playback.
 
-**Before the sound**, lights fade up (default 20 minutes early) and blinds
-open (default 5 minutes early) — both times configurable, `0` disables the
-stage. The **good-morning routine** (a script or scene) runs once you really
-got up, not on the first snooze.
+**Before the sound**, the lights climb from a warm glow to the configured
+brightness (default 20 minutes early, up to 60 %) and the blinds open
+(default 5 minutes early). `0` disables a stage. A lamp you switch off by
+hand stays off. The **good-morning routine** (a script or scene) runs once
+you are really up — not on a snooze, and not after an alarm nobody reacted
+to.
+
+**A better moment.** With a movement sensor in the bed and "may ring up to …
+minutes early", the alarm rings as soon as you are restless within that
+window. Off by default.
 
 **Work alarms** flagged `workday_only` are skipped when the configured
 workday sensor is off or the sick-day toggle is on. One-off and holiday
 alarms ring regardless — that is usually the point of setting them.
 
-**Control:** `herold.alarm_snooze`, `herold.alarm_dismiss`,
+**Snooze and dismiss from anywhere:** the card, two button entities
+(`button.*_snooze_alarm`, `button.*_dismiss_alarm`), a silent notification
+with buttons on the phones configured for push, any physical button chosen
+in the options (a `button`, `event`, `input_button` or `binary_sensor`), or
+the assistant.
+
+**Services:** `herold.alarm_snooze`, `herold.alarm_dismiss`,
 `herold.alarm_update`, `herold.alarm_skip_next`, `herold.alarm_cancel`.
-Without an `id`, snooze and dismiss act on the ringing alarm.
+Without an `id`, snooze and dismiss act on the ringing alarm; if nothing is
+ringing they raise an error.
+
+**Restarts.** An alarm that was ringing or snoozing carries on after a
+restart. One that came due while Home Assistant was down still rings within
+15 minutes and is reported as missed after that.
 
 **For automations:** `sensor.*_next_alarm` (timestamp, plus `target` and
 `in_bed`), `binary_sensor.*_alarm_ringing`, and the events
 `herold_alarm_set`, `herold_alarm_triggered`, `herold_alarm_snoozed`,
-`herold_alarm_dismissed`, `herold_alarm_skipped`, `herold_alarm_pre`.
+`herold_alarm_dismissed` (with `reason`: `manual`, `got_up` or
+`already_up`), `herold_alarm_skipped`, `herold_alarm_missed` (with `reason`:
+`no_reaction` or `offline`), `herold_alarm_pre`.
 
 ## Volume and quiet hours
 
