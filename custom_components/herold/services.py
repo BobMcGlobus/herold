@@ -29,6 +29,7 @@ from .const import (
     ATTR_ENTITY_ID,
     ATTR_ESCALATION,
     ATTR_FOLLOW_ME,
+    ATTR_FORCE,
     ATTR_FROM_STATE,
     ATTR_ID,
     ATTR_IGNORE_RATE_LIMIT,
@@ -243,7 +244,13 @@ ALARM_SNOOZE_SCHEMA = vol.Schema(
     }
 )
 
-ALARM_DISMISS_SCHEMA = vol.Schema({vol.Optional(ATTR_ID): cv.string})
+ALARM_DISMISS_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_ID): cv.string,
+        # Skip the "are you still in bed?" check.
+        vol.Optional(ATTR_FORCE, default=False): cv.boolean,
+    }
+)
 
 ALARM_TEST_SCHEMA = vol.Schema(
     {
@@ -584,7 +591,9 @@ async def _async_handle_alarm_snooze(call: ServiceCall) -> None:
 async def _async_handle_alarm_dismiss(call: ServiceCall) -> None:
     """Handle herold.alarm_dismiss."""
     coordinator = _get_coordinator(call.hass)
-    await coordinator.alarms.async_dismiss(call.data.get(ATTR_ID))
+    await coordinator.alarms.async_dismiss(
+        call.data.get(ATTR_ID), force=call.data[ATTR_FORCE]
+    )
 
 
 async def _async_handle_dnd_on(call: ServiceCall) -> None:

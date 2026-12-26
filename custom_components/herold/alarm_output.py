@@ -2,31 +2,41 @@
 
 A spoken sentence is not a wake-up signal — it has no attack and no
 frequency peaks, which is why alarms used to be sleepable-through. Alarms
-therefore play an actual tone through a media player and only speak the
-message afterwards, if asked to.
+therefore play an actual tone first and speak the message once it is over.
 
-That also decides the output preference: a satellite can announce text but
-cannot play media, so the speaker wins unless the alarm explicitly wants a
-conversational snooze.
+A speaker is preferred, but never trusted: a player may accept the tone and
+stay silent, and no alarm may hinge on one device. Every ring walks down a
+list of outputs until one of them demonstrably plays — and a satellite at
+the end of that list is a full alarm clock too, because it can play the
+tone as the chime in front of its announcement.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 import logging
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import media_source
-from homeassistant.components.media_player import async_process_play_media_url
+from homeassistant.components.media_player import (
+    MediaPlayerEntityFeature,
+    async_process_play_media_url,
+)
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.network import NoURLAvailableError, get_url
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CARD_STATIC_URL,
     CONF_ALARM_COVER_ENTITIES,
     CONF_ALARM_COVER_POSITION,
+    CONF_ALARM_LIGHT_BRIGHTNESS,
     CONF_ALARM_MEDIA_PLAYER,
     CONF_ALARM_ROUTINE,
     CONF_ALARM_SAT_ENTITY,
@@ -35,14 +45,19 @@ from .const import (
     CONF_PRIMARY_TTS,
     CONTINUOUS_SOUND_MODES,
     DEFAULT_ALARM_COVER_POSITION,
+    DEFAULT_ALARM_LIGHT_BRIGHTNESS,
     DEFAULT_ALARM_VOLUME_MAX,
     DEFAULT_ALARM_VOLUME_MIN,
     DEFAULT_BUILTIN_SOUND,
     DEFAULT_SEARCH_LIMIT,
     DEFAULT_TEST_SECONDS,
     MAX_SEARCH_LIMIT,
+    OUTPUT_TIMEOUT_SECONDS,
+    PLAYBACK_CONFIRM_SECONDS,
+    PLAYBACK_POLL_SECONDS,
     PLAYING_STATES,
     SOUND_MODE_ANNOUNCE_ONLY,
+    SOUND_MODE_BUILTIN,
     SOUND_MODE_MEDIA,
     SOUND_MODE_MUSIC_ASSISTANT,
     SOUND_URL_PATH,
@@ -51,6 +66,8 @@ from .const import (
     TEST_SCOPE_LIGHT,
     TEST_SCOPE_SOUND,
     TEST_SNAPSHOT_SCENE,
+    TONE_FINISH_SECONDS,
+    TONE_START_SECONDS,
     VOICE_ANSWER_DISMISS,
     VOICE_ANSWER_SNOOZE,
     VOICE_DISMISS_SENTENCES,
@@ -58,9 +75,10 @@ from .const import (
     VOICE_SNOOZE_SENTENCES,
 )
 from .models import Alarm
+from .sunrise import Sunrise
 
 if TYPE_CHECKING:
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     from homeassistant.core import HomeAssistant
 
@@ -90,18 +108,44 @@ def split_output(entity_id: str) -> tuple[str | None, str | None]:
     return (entity_id, None)
 
 
+def _always() -> bool:
+    return True
+
+
+@dataclass
+class _Outputs:
+    """What an alarm has touched, so that exactly this can be undone.
+
+    Working the target out again when the alarm ends is not good enough:
+    the target follows the bed and the active room, and getting up changes
+    both. Stopping "the" speaker would then address the wrong one.
+    """
+
+    players: set[str] = field(default_factory=set)
+    # Players whose current song is ours, not last night's white noise.
+    started: set[str] = field(default_factory=set)
+    # Media players belonging to a satellite, and only turned up for it.
+    companions: set[str] = field(default_factory=set)
+    # Outputs that stayed silent this morning. Asking them again first on
+    # every ring would put a pause in front of each one.
+    failed: set[str] = field(default_factory=set)
+
+
 class AlarmOutput:
     """Drives speakers, lights and blinds for the alarm clock."""
 
     def __init__(self, coordinator: HeroldCoordinator) -> None:
         self.coordinator = coordinator
+        self._used: dict[str, _Outputs] = {}
+        self._routines: dict[str, datetime] = {}
+        self._sunrises: dict[str, Sunrise] = {}
 
     # -- Targets -----------------------------------------------------------
 
     async def async_targets(self, alarm: Alarm) -> tuple[str | None, str | None]:
         """Return (media_player, satellite) to use for this alarm.
 
-        The speaker is preferred: it can play a tone, the satellite cannot.
+        The speaker is preferred: it can play music, the satellite cannot.
         A satellite only wins when the alarm wants to be snoozed by voice,
         because that needs a conversation.
 
@@ -143,71 +187,320 @@ class AlarmOutput:
 
     # -- Ringing -----------------------------------------------------------
 
-    async def async_ring(self, alarm: Alarm, ring: int) -> bool:
-        """Play one ring. Returns False if there was nothing to play on."""
+    async def async_outputs(self, alarm: Alarm) -> list[str]:
+        """Every output this alarm may ring on, best one first.
+
+        The first entry is what the user asked for. The rest exists for the
+        morning on which that one is asleep, offline or refuses the file.
+        A television that merely happens to be the room's player comes last:
+        it takes seconds to turn on and often refuses the file.
+        """
         player, satellite = await self.async_targets(alarm)
-        if player is None and satellite is None:
-            return False
+        room = await self.coordinator.async_get_alarm_room(alarm)
+        config = {} if alarm.follow_me else self.coordinator.config
+        hass = self.coordinator.hass
+        television = (
+            player
+            if player not in (alarm.target, config.get(CONF_ALARM_MEDIA_PLAYER))
+            and is_display(hass, player)
+            else None
+        )
 
-        if player is None:
-            # Satellite only — spoken text is all it can do.
-            await self._async_announce(satellite, alarm.message)
-            return True
+        spare_players = [
+            candidate
+            for candidate in (
+                config.get(CONF_ALARM_MEDIA_PLAYER),
+                room.media_player_entity if room else None,
+            )
+            if not is_display(hass, candidate)
+        ]
+        spare_satellites = [
+            config.get(CONF_ALARM_SAT_ENTITY),
+            room.sat_entity if room else None,
+        ]
+        if television is not None:
+            ordered = [satellite, *spare_satellites, television]
+        elif player is not None:
+            ordered = [player, *spare_players, satellite, *spare_satellites]
+        else:
+            ordered = [satellite, *spare_satellites, *spare_players]
+        return list(dict.fromkeys(item for item in ordered if item))
 
+    async def async_ring(
+        self, alarm: Alarm, ring: int, wanted: Callable[[], bool] = _always
+    ) -> bool:
+        """Play one ring. Returns False if nothing could be made to sound.
+
+        ``wanted`` is asked after every pause: a ring takes seconds, and
+        whoever got up in the meantime must not be talked at.
+        """
+        used = self._used.setdefault(alarm.id, _Outputs())
         volume = self.volume_for_ring(alarm, ring)
-        if alarm.sound_mode in CONTINUOUS_SOUND_MODES:
-            return await self._async_ring_continuous(alarm, player, satellite, volume)
+        outputs = await self.async_outputs(alarm)
+        outputs.sort(key=lambda entity_id: entity_id in used.failed)
+        _player, satellite = await self.async_targets(alarm)
+        if satellite and not self.is_reachable(satellite):
+            satellite = None
 
-        spoke = False
-        async with self.coordinator.volume.announce_at(player, volume):
-            if alarm.sound_mode != SOUND_MODE_ANNOUNCE_ONLY:
-                try:
-                    await self._async_play_sound(alarm, player)
-                except HomeAssistantError as err:
-                    # A player that refuses the tone would otherwise refuse
-                    # it on every one of the fifteen rings, and the alarm
-                    # would fail silently all the way through.
-                    _LOGGER.error("Alarm %s: %s — falling back to speech",
-                                  alarm.id, err)
-                    await self._async_speak(player, satellite, alarm.message)
-                    spoke = True
-            if not spoke and (
-                alarm.announce or alarm.sound_mode == SOUND_MODE_ANNOUNCE_ONLY
-            ):
-                await self._async_speak(player, satellite, alarm.message)
-        return True
+        rang = False
+        for entity_id in outputs:
+            if rang or not wanted():
+                break
+            if not self.is_reachable(entity_id):
+                _LOGGER.warning(
+                    "Alarm %s: %s is not reachable, trying the next output",
+                    alarm.id,
+                    entity_id,
+                )
+                continue
+            try:
+                # A service call may hang for good. One speaker that does
+                # must not take the whole alarm down with it.
+                async with asyncio.timeout(OUTPUT_TIMEOUT_SECONDS):
+                    rang = await self._async_ring_on(
+                        alarm, entity_id, satellite, volume, used, wanted
+                    )
+            except TimeoutError:
+                _LOGGER.error(
+                    "Alarm %s: %s did not answer — falling back to the next output",
+                    alarm.id,
+                    entity_id,
+                )
+            except HomeAssistantError as err:
+                # A player that refuses the tone would otherwise refuse it
+                # on every one of the fifteen rings, and the alarm would
+                # fail silently all the way through.
+                _LOGGER.error(
+                    "Alarm %s: %s — falling back to the next output", alarm.id, err
+                )
+            if rang:
+                used.failed.discard(entity_id)
+                await self._async_repeat(alarm, entity_id, ring, wanted)
+            else:
+                used.failed.add(entity_id)
+                used.players.discard(entity_id)
+                await self.coordinator.volume.async_release_hold(entity_id)
 
-    async def _async_ring_continuous(
+        if not wanted():
+            # Ended while a player was still loading or a volume was still
+            # being set: the first stop came too early for those.
+            await self._async_stop_outputs(used)
+            return True
+        return rang or await self._async_speak_anywhere(alarm, outputs)
+
+    async def _async_ring_on(
+        self,
+        alarm: Alarm,
+        entity_id: str,
+        satellite: str | None,
+        volume: float,
+        used: _Outputs,
+        wanted: Callable[[], bool],
+    ) -> bool:
+        """Ring on one output, whichever kind it is."""
+        if entity_id.startswith("assist_satellite."):
+            await self._async_ring_satellite(alarm, entity_id, volume, used, wanted)
+            return True
+        return await self._async_ring_player(
+            alarm, entity_id, satellite, volume, used, wanted
+        )
+
+    async def _async_repeat(
+        self, alarm: Alarm, entity_id: str, ring: int, wanted: Callable[[], bool]
+    ) -> None:
+        """Sound the tone again within the same ring, more often as it drags on.
+
+        Six seconds of tone and then forty of silence is a pattern one can
+        sleep to. Only outputs that say when the tone is over can do this —
+        on any other the repetition would cut the tone short.
+        """
+        if (
+            alarm.sound_mode != SOUND_MODE_BUILTIN
+            or alarm.voice_snooze
+            or (tone := self._tone_url(alarm)) is None
+        ):
+            return
+        counts: tuple[int, ...] = alarm.profile["tones"]
+        repeats = counts[min(max(ring - 1, 0), len(counts) - 1)] - 1
+        try:
+            for _ in range(repeats):
+                if entity_id.startswith("assist_satellite."):
+                    if not wanted():
+                        return
+                    await self._async_announce(
+                        entity_id, {"media_id": tone, "preannounce": False}
+                    )
+                    continue
+                if not await self._async_let_finish(entity_id, wanted):
+                    return
+                await self._async_play_sound(alarm, entity_id)
+        except HomeAssistantError as err:
+            _LOGGER.debug("Alarm %s: tone not repeated: %s", alarm.id, err)
+
+    async def _async_speak_anywhere(self, alarm: Alarm, outputs: list[str]) -> bool:
+        """Last resort: a player that refuses the tone may still take speech."""
+        if not self.coordinator.config.get(CONF_PRIMARY_TTS):
+            return False
+        for player in outputs:
+            if not player.startswith("media_player.") or not self.is_reachable(player):
+                continue
+            state = self.coordinator.hass.states.get(player)
+            if state is None or state.state == STATE_UNKNOWN:
+                continue
+            try:
+                await self._async_speak(player, None, alarm.message)
+            except HomeAssistantError as err:
+                _LOGGER.error("Alarm %s: %s cannot speak: %s", alarm.id, player, err)
+                continue
+            return True
+        return False
+
+    async def _async_ring_player(
         self,
         alarm: Alarm,
         player: str,
         satellite: str | None,
         volume: float,
+        used: _Outputs,
+        wanted: Callable[[], bool],
     ) -> bool:
-        """Ring an alarm whose sound is a song, not a tone.
-
-        A song is started once and then left alone: re-issuing play_media
-        every 45 seconds restarts the track or skips to the next one, and
-        restoring the volume after each ring makes it fade back mid-song.
-        Later rings only turn it up.
-        """
-        # Held, not scoped: the level must survive until the alarm ends.
+        """Ring on a media player. False if it never started playing."""
+        # Held for the whole alarm, not per ring: restoring in between makes
+        # a song fade back mid-track and a tone start at the wrong level.
+        used.players.add(player)
         await self.coordinator.volume.async_hold(player, volume)
-
-        if self.is_playing(player):
-            _LOGGER.debug("Alarm %s already playing on %s, only raising the "
-                          "volume", alarm.id, player)
+        speaks = self._speaks(alarm, satellite)
+        if speaks:
+            await self._async_turn_up(satellite, volume, used)
+        if not wanted():
             return True
 
-        try:
-            await self._async_play_sound(alarm, player)
-        except HomeAssistantError as err:
-            _LOGGER.error("Alarm %s: %s — falling back to speech", alarm.id, err)
-            await self._async_speak(player, satellite, alarm.message)
+        # An alarm that only speaks, with nothing to speak with, still has
+        # to wake somebody: it falls through to the tone.
+        if alarm.sound_mode == SOUND_MODE_ANNOUNCE_ONLY and await self._async_speak(
+            player, satellite, alarm.message
+        ):
             return True
-        if alarm.announce:
-            await self._async_speak(player, satellite, alarm.message)
+
+        song = alarm.sound_mode in CONTINUOUS_SOUND_MODES
+        if song and player in used.started and self.is_playing(player):
+            # A song is started once and then left alone: play_media every
+            # 45 seconds would restart it or skip to the next one.
+            _LOGGER.debug("Alarm %s: song still running, only louder", alarm.id)
+            return True
+        if song and speaks and satellite is None:
+            # Speech and song share the speaker, and whatever comes second
+            # replaces the first — so the short one goes first.
+            await self._async_speak(player, None, alarm.message)
+            await self._async_let_finish(player, wanted)
+            speaks = False
+            if not wanted():
+                return True
+
+        before = self.coordinator.hass.states.get(player)
+        await self._async_play_best(alarm, player)
+        if not wanted():
+            return True
+        if not await self._async_confirm(
+            player, before.state if before else None, wanted
+        ):
+            _LOGGER.error(
+                "Alarm %s: %s accepted the sound but never played it — "
+                "trying the next output",
+                alarm.id,
+                player,
+            )
+            return False
+        used.started.add(player)
+
+        if speaks:
+            if not song:
+                await self._async_let_finish(player, wanted)
+            if wanted():
+                try:
+                    await self._async_speak(player, satellite, alarm.message)
+                except HomeAssistantError as err:
+                    # The tone was heard; a missing sentence is no reason to
+                    # ring again on another speaker.
+                    _LOGGER.warning("Alarm %s could not speak: %s", alarm.id, err)
         return True
+
+    async def _async_ring_satellite(
+        self,
+        alarm: Alarm,
+        satellite: str,
+        volume: float,
+        used: _Outputs,
+        wanted: Callable[[], bool] = _always,
+    ) -> None:
+        """Ring on an Assist satellite: the tone, then the message.
+
+        A satellite cannot be handed a song — an announcement cannot be
+        stopped once it runs — so every sound mode ends up as a tone here.
+        """
+        await self._async_turn_up(satellite, volume, used)
+        if not wanted():
+            return
+        tone = (
+            None
+            if alarm.sound_mode == SOUND_MODE_ANNOUNCE_ONLY
+            else self._tone_url(alarm)
+        )
+        data: dict[str, Any]
+        if tone and not self._speaks(alarm, satellite):
+            data = {"media_id": tone, "preannounce": False}
+        elif tone:
+            data = {"message": alarm.message, "preannounce_media_id": tone}
+        else:
+            data = {"message": alarm.message}
+        await self._async_announce(satellite, data)
+
+    def _tone_url(self, alarm: Alarm) -> str | None:
+        """The built-in tone of this alarm, or the default for other modes."""
+        chosen = alarm.sound if alarm.sound_mode == SOUND_MODE_BUILTIN else None
+        return self.builtin_sound_url(chosen or DEFAULT_BUILTIN_SOUND)
+
+    def _speaks(self, alarm: Alarm, satellite: str | None) -> bool:
+        """Whether this ring says the message itself.
+
+        With a voice snooze the question that follows opens with it, and
+        hearing the same sentence twice in a row helps nobody.
+        """
+        if not satellite and not self.coordinator.config.get(CONF_PRIMARY_TTS):
+            return False
+        if alarm.sound_mode == SOUND_MODE_ANNOUNCE_ONLY:
+            return True
+        return alarm.announce and not (alarm.voice_snooze and satellite)
+
+    async def _async_turn_up(
+        self, satellite: str | None, volume: float, used: _Outputs
+    ) -> None:
+        """Bring a satellite to the ring's volume, through its media player."""
+        companion = self.companion_player(satellite) if satellite else None
+        if companion:
+            used.companions.add(companion)
+            await self.coordinator.volume.async_hold(companion, volume)
+
+    def companion_player(self, satellite: str) -> str | None:
+        """The media player of the same device, which sets its volume."""
+        registry = er.async_get(self.coordinator.hass)
+        entry = registry.async_get(satellite)
+        if entry is None or entry.device_id is None:
+            return None
+        for other in er.async_entries_for_device(registry, entry.device_id):
+            # Music Assistant attaches a second player to the same device;
+            # the satellite's own one shares its config entry.
+            if (
+                other.domain == "media_player"
+                and other.config_entry_id == entry.config_entry_id
+            ):
+                return other.entity_id
+        return None
+
+    def is_reachable(self, entity_id: str) -> bool:
+        """False for an output that cannot possibly make a sound."""
+        state = self.coordinator.hass.states.get(entity_id)
+        return state is not None and state.state != STATE_UNAVAILABLE
 
     def is_playing(self, player: str | None) -> bool:
         """True while the player is still busy with what we started."""
@@ -216,20 +509,105 @@ class AlarmOutput:
         state = self.coordinator.hass.states.get(player)
         return state is not None and state.state in PLAYING_STATES
 
-    async def async_stop(self, alarm: Alarm) -> None:
-        """Silence the alarm's output and give the volume back.
+    async def _async_confirm(
+        self, player: str, before: str | None, wanted: Callable[[], bool] = _always
+    ) -> bool:
+        """Did the player really start?
 
-        Dismissing or snoozing has to actually stop the music; without this
-        the song keeps playing after the alarm is over.
+        Only asked of a player whose state was unknown beforehand. Everyone
+        else gets the benefit of the doubt: plenty of players are polled and
+        report a short tone late or never. But one that does not even know
+        its own state, and still does not after being told to play, is not
+        connected to anything.
         """
-        player, _satellite = await self.async_targets(alarm)
-        if player is None:
-            return
-        if self.is_playing(player):
-            await self._async_try("media_player", "media_stop", {
-                "entity_id": player
-            })
-        await self.coordinator.volume.async_release_hold(player)
+        if before != STATE_UNKNOWN:
+            return True
+        return await self._async_poll(
+            lambda: self.is_playing(player) or not wanted(),
+            PLAYBACK_CONFIRM_SECONDS,
+        )
+
+    async def _async_let_finish(
+        self, player: str, wanted: Callable[[], bool]
+    ) -> bool:
+        """Wait for a tone to end. True if it was seen to, and is not over."""
+        return (
+            await self._async_poll(
+                lambda: self.is_playing(player) or not wanted(),
+                TONE_START_SECONDS,
+            )
+            and await self._async_poll(
+                lambda: not self.is_playing(player) or not wanted(),
+                TONE_FINISH_SECONDS,
+            )
+            and wanted()
+        )
+
+    @staticmethod
+    async def _async_poll(check: Callable[[], bool], timeout: float) -> bool:
+        """Wait for a condition; False if it did not come true in time."""
+        waited = 0.0
+        while not check():
+            if waited >= timeout:
+                return False
+            await asyncio.sleep(PLAYBACK_POLL_SECONDS)
+            waited += PLAYBACK_POLL_SECONDS
+        return True
+
+    async def async_stop(self, alarm: Alarm) -> None:
+        """Silence everything the alarm has started, and undo the volume."""
+        used = self._used.get(alarm.id)
+        if used is None:
+            # Nothing on record: a restart in between. Best guess then.
+            player, _satellite = await self.async_targets(alarm)
+            used = _Outputs(players={player} if player else set())
+        await self._async_stop_outputs(used)
+
+    async def _async_stop_outputs(self, used: _Outputs) -> None:
+        for player in list(used.players):
+            state = self.coordinator.hass.states.get(player)
+            # A player with an unknown state may well be playing.
+            if state is not None and (
+                self.is_playing(player) or state.state == STATE_UNKNOWN
+            ):
+                features = int(state.attributes.get("supported_features") or 0)
+                # Some players can only pause, and that is quiet, too.
+                only_pause = (
+                    features & MediaPlayerEntityFeature.PAUSE
+                    and not features & MediaPlayerEntityFeature.STOP
+                )
+                await self._async_try(
+                    "media_player",
+                    "media_pause" if only_pause else "media_stop",
+                    {"entity_id": player},
+                )
+            await self.coordinator.volume.async_release_hold(player)
+        for companion in list(used.companions):
+            await self.coordinator.volume.async_release_hold(companion)
+        used.started.clear()
+
+    def forget(self, alarm: Alarm) -> None:
+        """The alarm is over; what it used is no longer its business."""
+        self._used.pop(alarm.id, None)
+
+    async def _async_play_best(self, alarm: Alarm, player: str) -> None:
+        """Play the chosen sound, or the built-in tone if that fails.
+
+        A deleted MP3 or a Music Assistant that is still starting is no
+        reason to give up on a speaker that works.
+        """
+        try:
+            await self._async_play_sound(alarm, player)
+        except HomeAssistantError as err:
+            if alarm.sound_mode == SOUND_MODE_BUILTIN:
+                raise
+            _LOGGER.error("Alarm %s: %s — using the built-in tone", alarm.id, err)
+            await self._async_play_sound(
+                replace(
+                    alarm, sound_mode=SOUND_MODE_BUILTIN, sound=DEFAULT_BUILTIN_SOUND
+                ),
+                player,
+            )
 
     async def _async_play_sound(self, alarm: Alarm, player: str) -> None:
         """Play the configured wake-up sound on the speaker."""
@@ -244,8 +622,7 @@ class AlarmOutput:
         else:
             media_id = self.builtin_sound_url(alarm.sound or DEFAULT_BUILTIN_SOUND)
         if media_id is None:
-            _LOGGER.warning("No playable alarm sound, skipping the tone")
-            return
+            raise HomeAssistantError(f"No playable alarm sound for {player}")
 
         try:
             await self.coordinator.hass.services.async_call(
@@ -301,8 +678,7 @@ class AlarmOutput:
     async def _async_play_music_assistant(self, alarm: Alarm, player: str) -> None:
         """Hand the wake-up media over to Music Assistant."""
         if not alarm.sound:
-            _LOGGER.warning("Music Assistant alarm without a media id")
-            return
+            raise HomeAssistantError("Music Assistant alarm without a media id")
         if "music_assistant" not in self.coordinator.hass.config.components:
             raise HomeAssistantError(
                 "Music Assistant is not set up, cannot play the alarm media"
@@ -406,7 +782,9 @@ class AlarmOutput:
             )
             return None
 
-        question = alarm.message.rstrip(". ") + ". " + VOICE_SNOOZE_QUESTION
+        question = VOICE_SNOOZE_QUESTION
+        if alarm.sound_mode != SOUND_MODE_ANNOUNCE_ONLY:
+            question = alarm.message.rstrip(". ") + ". " + question
         try:
             answer = await hass.services.async_call(
                 "assist_satellite",
@@ -448,14 +826,14 @@ class AlarmOutput:
 
     async def _async_speak(
         self, player: str | None, satellite: str | None, message: str
-    ) -> None:
-        """Speak the wake message after the tone."""
-        if satellite:
-            await self._async_announce(satellite, message)
-            return
+    ) -> bool:
+        """Speak the wake message. False if there is no voice to speak with."""
+        if satellite and self.is_reachable(satellite):
+            await self._async_announce(satellite, {"message": message})
+            return True
         tts_entity = self.coordinator.config.get(CONF_PRIMARY_TTS)
         if not player or not tts_entity:
-            return
+            return False
         await self.coordinator.hass.services.async_call(
             "tts",
             "speak",
@@ -466,14 +844,13 @@ class AlarmOutput:
             },
             blocking=True,
         )
+        return True
 
-    async def _async_announce(self, satellite: str | None, message: str) -> None:
-        if not satellite:
-            return
+    async def _async_announce(self, satellite: str, data: dict[str, Any]) -> None:
         await self.coordinator.hass.services.async_call(
             "assist_satellite",
             "announce",
-            {"entity_id": satellite, "message": message},
+            {"entity_id": satellite, **data},
             blocking=True,
         )
 
@@ -547,23 +924,37 @@ class AlarmOutput:
     async def _async_test_sound(
         self, alarm: Alarm, volume: float | None
     ) -> bool:
-        """Play one ring at the starting volume, or an explicit one."""
+        """Play one ring at the starting volume, or an explicit one.
+
+        Deliberately without the fallbacks of a real ring: a test that
+        quietly moves on to the next speaker hides what it should reveal.
+        """
         player, satellite = await self.async_targets(alarm)
-        if player is None and satellite is None:
-            return False
-        if player is None:
-            await self._async_announce(satellite, alarm.message)
-            return True
         level = (
             round(min(max(float(volume), 0.0), 1.0), 3)
             if volume is not None
             else self.volume_for_ring(alarm, 1)
         )
+        if player is None:
+            if satellite is None:
+                return False
+            used = _Outputs()
+            await self._async_ring_satellite(alarm, satellite, level, used)
+            for companion in used.companions:
+                await self.coordinator.volume.async_release_hold(companion)
+            return True
         async with self.coordinator.volume.announce_at(player, level):
-            if alarm.sound_mode != SOUND_MODE_ANNOUNCE_ONLY:
-                await self._async_play_sound(alarm, player)
-            else:
-                await self._async_speak(player, satellite, alarm.message)
+            if alarm.sound_mode == SOUND_MODE_ANNOUNCE_ONLY:
+                return await self._async_speak(player, satellite, alarm.message)
+            before = self.coordinator.hass.states.get(player)
+            await self._async_play_sound(alarm, player)
+            if not await self._async_confirm(
+                player, before.state if before else None
+            ):
+                raise HomeAssistantError(
+                    f"{player} hat den Ton angenommen, aber nie abgespielt — "
+                    "der Lautsprecher meldet keinen Zustand"
+                )
         return True
 
     async def _async_snapshot(self, entities: list[str]) -> None:
@@ -589,16 +980,54 @@ class AlarmOutput:
 
     # -- Pre-alarm phase ---------------------------------------------------
 
+    @property
+    def light_peak(self) -> int:
+        """Brightness the sunrise ends at, in percent."""
+        return int(
+            self.coordinator.config.get(
+                CONF_ALARM_LIGHT_BRIGHTNESS, DEFAULT_ALARM_LIGHT_BRIGHTNESS
+            )
+        )
+
     async def async_lights(self, room: Room | None) -> None:
-        """Fade the sleeping area's lights up — a sunrise, not a strobe."""
+        """Show the light the sunrise ends with — used by the test run."""
         if room is None:
             return
         for entity_id in room.flash_entities:
             domain = "scene" if entity_id.startswith("scene.") else "light"
-            data: dict[str, Any] = {"entity_id": entity_id}
+            data: dict[str, Any] = {"entity_id": entity_id, "transition": 3}
             if domain == "light":
-                data.update({"brightness_pct": 60, "transition": 60})
+                data["brightness_pct"] = self.light_peak
             await self._async_try(domain, "turn_on", data)
+
+    async def async_start_sunrise(
+        self, alarm: Alarm, start: datetime, end: datetime
+    ) -> bool:
+        """Let the light climb until the alarm rings."""
+        self.stop_sunrise(alarm.id)
+        room = await self.coordinator.async_get_alarm_room(alarm)
+        if room is None or not room.flash_entities:
+            return False
+        sunrise = Sunrise(
+            self.coordinator.hass, room.flash_entities, start, end, self.light_peak
+        )
+        self._sunrises[alarm.id] = sunrise
+        await sunrise.async_start()
+        return True
+
+    def has_sunrise(self, alarm_id: str) -> bool:
+        """True while a sunrise for this alarm is on record."""
+        return alarm_id in self._sunrises
+
+    async def async_finish_sunrise(self, alarm_id: str) -> None:
+        """The alarm rings: full brightness, whatever is left of the climb."""
+        if sunrise := self._sunrises.pop(alarm_id, None):
+            await sunrise.async_finish()
+
+    def stop_sunrise(self, alarm_id: str) -> None:
+        """The alarm was cancelled or changed: stop climbing."""
+        if sunrise := self._sunrises.pop(alarm_id, None):
+            sunrise.stop()
 
     async def async_covers(self) -> None:
         """Open the configured blinds to the configured position."""
@@ -616,11 +1045,20 @@ class AlarmOutput:
                 {"entity_id": entity_id, "position": position},
             )
 
+    def _routine_for(self, alarm: Alarm) -> str | None:
+        return alarm.routine or self.coordinator.config.get(CONF_ALARM_ROUTINE)
+
+    def routine_ran_within(self, alarm: Alarm, span: timedelta) -> bool:
+        """Whether this alarm's routine has only just been run."""
+        ran = self._routines.get(self._routine_for(alarm) or "")
+        return ran is not None and dt_util.utcnow() - ran <= span
+
     async def async_routine(self, alarm: Alarm) -> None:
         """Run the good-morning routine once the user is really up."""
-        entity_id = alarm.routine or self.coordinator.config.get(CONF_ALARM_ROUTINE)
+        entity_id = self._routine_for(alarm)
         if not entity_id:
             return
+        self._routines[entity_id] = dt_util.utcnow()
         _LOGGER.debug("Running good morning routine %s", entity_id)
         await self._async_try(
             "homeassistant", "turn_on", {"entity_id": entity_id}

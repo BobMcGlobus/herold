@@ -6,6 +6,78 @@ README) are German — see `translations/`. Entity ids below use the English
 names; on a German instance they are the translated ones, e.g.
 `sensor.herold_naechster_wecker` for `sensor.*_next_alarm`.
 
+## 1.8.0 — Getting up means it stops
+
+The alarm clock, reworked from the ring loop up.
+
+**Fixed**
+
+- **An alarm that kept ringing after you got up.** Getting up ended a
+  one-shot alarm while it was in the middle of a ring. The ring loop then
+  woke from its pause, did not notice, and put the deleted alarm back: it
+  rang on to its last round, and nothing could reach it any more. Every
+  change of state now invalidates whatever was still running, and the loop
+  asks after every pause whether it is still wanted. Repeating alarms were
+  not affected
+- **The good-morning routine no longer runs for an alarm nobody reacted to.**
+  Giving up is now its own outcome, `herold_alarm_missed`
+- **A speaker that accepts a sound without playing it** no longer costs you
+  the tone. Herold checks that playback started and otherwise moves on to the
+  next output. The satellite is a full alarm clock too: it plays the tone,
+  not just the message
+- **A restart no longer cancels a ringing or snoozing alarm**, and an alarm
+  that came due while Home Assistant was down still rings within 15 minutes
+- **Entries in the history kept the wrong time** for alarms that had just been
+  set
+
+**Getting up**
+
+- The alarm goes silent the moment the bed empties and is over once it stays
+  empty; lie down again and it carries on
+- New: **sensors that prove you are up** (bathroom, hallway, kitchen) end it
+  without waiting
+- A bed sensor that drops out keeps its last reading for two minutes
+- Up shortly before the alarm? It rings once and leaves it at that
+- New, off by default: ring again if you go back to bed within a set time
+- **"Bed empty for" now defaults to 45 seconds instead of 30.** A value you
+  saved yourself stays as it is
+
+**The morning**
+
+- A real **sunrise**: brightness and colour temperature climb over the whole
+  lead time. Until now the lights went to 60 % within the first minute. A
+  lamp switched off by hand stays off. The final brightness is configurable
+- New, off by default: with a movement sensor in the bed the alarm may ring a
+  few minutes early, when you are restless anyway
+- Later rings sound the tone more than once
+
+**Controls**
+
+- Snooze and dismiss from the lock screen, with any physical button, with two
+  new button entities, or by telling the assistant
+- `herold.alarm_dismiss` takes `force: true` to end an alarm although the bed
+  sensor says you are still in it
+- `herold.alarm_snooze` and `herold.alarm_dismiss` only touch alarms that are
+  going off. With the `id` of a waiting alarm they used to snooze or
+  finish it, routine included; now they raise an error
+
+**The card**
+
+- A ringing alarm is a panel with two big buttons; a tap next to them no
+  longer opens the settings
+- Countdowns for snoozing, for "still in bed" and for "just got up"
+- The next alarm shows when light, blinds and bell are due, and a speaker
+  that is offline is flagged the evening before
+- The settings sheet keeps its scroll position, and an alarm that goes off
+  while it is open can be stopped from there
+
+**Also**
+
+- The alarm options are grouped into sections
+- Telegram messages use `chat_id`; Home Assistant has deprecated `target`
+- `sensor.*_next_alarm` exposes `can_snooze`, `verify_reason`, `phases` and
+  `target_entity` per alarm
+
 ## 1.7.1 — A skipped alarm stayed skipped forever
 
 - **Fixes an alarm that silently stopped ringing.** "Skip the next one" set

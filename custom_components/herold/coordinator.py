@@ -22,6 +22,7 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 
 from .alarm import AlarmManager
+from .alarm_controls import AlarmControls
 from .alarm_output import AlarmOutput
 from .channels import (
     BaseChannel,
@@ -38,7 +39,6 @@ from .const import (
     CHANNEL_TELEGRAM,
     CHANNEL_TODO,
     CHANNEL_VOICE,
-    CONF_ALARM_BED_SENSOR,
     CONF_ALARM_MEDIA_PLAYER,
     CONF_ALARM_ROOM,
     CONF_ALARM_SAT_ENTITY,
@@ -79,6 +79,7 @@ from .room_router import select_room
 from .scheduler import HeroldScheduler
 from .store import HeroldStore
 from .volume import VolumeController
+from .wake_sensors import WakeSensors
 from .watcher import HeroldWatcher
 
 if TYPE_CHECKING:
@@ -107,6 +108,8 @@ class HeroldCoordinator:
         self.watcher = HeroldWatcher(self)
         self.alarms = AlarmManager(self)
         self.alarm_output = AlarmOutput(self)
+        self.alarm_controls = AlarmControls(self)
+        self.wake_sensors = WakeSensors(self)
         self.rate_limiter = RateLimiter(self)
         self.volume = VolumeController(hass)
         self.last_result: DeliveryResult | None = None
@@ -159,17 +162,12 @@ class HeroldCoordinator:
                 )
             )
 
-        bed_sensor = self.config.get(CONF_ALARM_BED_SENSOR)
-        if bed_sensor:
-            self._unsubs.append(
-                async_track_state_change_event(
-                    self.hass, [bed_sensor], self._async_bed_changed
-                )
-            )
-
         await self.query_manager.async_setup()
         await self.scheduler.async_setup()
         await self.watcher.async_setup()
+        # Before the alarms: one of them may have to ring right away.
+        self.wake_sensors.async_setup()
+        self.alarm_controls.async_setup()
         await self.alarms.async_setup()
         self._async_restore_dnd_session()
 
@@ -179,6 +177,8 @@ class HeroldCoordinator:
 
     async def async_shutdown(self) -> None:
         """Detach listeners and flush the store on unload."""
+        self.wake_sensors.async_shutdown()
+        self.alarm_controls.async_shutdown()
         await self.alarms.async_shutdown()
         await self.watcher.async_shutdown()
         await self.scheduler.async_shutdown()
@@ -325,12 +325,14 @@ class HeroldCoordinator:
     @callback
     def add_history(self, kind: str, summary: str, **extra: Any) -> None:
         """Prepend an entry to the history ring buffer."""
+        # The fixed fields come last: an extra called "when" used to replace
+        # the timestamp the card sorts and prints by.
         entry: dict[str, Any] = {
+            **{key: value for key, value in extra.items() if value},
             "when": dt_util.utcnow().isoformat(),
             "kind": kind,
             "summary": summary[:160],
         }
-        entry.update({key: value for key, value in extra.items() if value})
         history = self.store.history
         history.insert(0, entry)
         del history[HISTORY_MAX_ENTRIES:]
@@ -544,26 +546,10 @@ class HeroldCoordinator:
         """Run the dispatch pipeline for a query."""
         return await self.query_manager.async_ask(query)
 
-    @callback
-    def _async_bed_changed(self, event: Event[EventStateChangedData]) -> None:
-        """Getting out of bed is the most honest dismiss there is.
-
-        The bed sensor was only ever read on demand, so leaving the bed did
-        nothing while the alarm was ringing — you had to reach for a phone
-        to stop the noise you had already got up because of.
-        """
-        new_state = event.data["new_state"]
-        if new_state is None or new_state.state == STATE_ON:
-            return
-        self.alarms.async_note_out_of_bed()
-
     @property
     def in_bed(self) -> bool:
         """Return True if the configured bed sensor reports occupancy."""
-        sensor = self.config.get(CONF_ALARM_BED_SENSOR)
-        if not sensor:
-            return False
-        return self.hass.states.is_state(sensor, STATE_ON)
+        return self.wake_sensors.in_bed is True
 
     @callback
     def _configured_alarm_room(self) -> Room | None:
@@ -604,6 +590,30 @@ class HeroldCoordinator:
             )
         except (ChannelUnavailable, HomeAssistantError) as err:
             _LOGGER.error("Alarm could not be delivered at all: %s", err)
+
+    @callback
+    def alarm_target_entity(self, alarm: Alarm | None = None) -> str | None:
+        """The entity an alarm would ring on first, if that is known.
+
+        Lets the card see that the bedside speaker is offline the evening
+        before, rather than in the morning.
+        """
+        if alarm is not None and alarm.target:
+            return alarm.target
+        follow_me = alarm is not None and alarm.follow_me
+        config = {} if follow_me else self.config
+        bedroom = None if follow_me else self._configured_alarm_room()
+        room = bedroom if bedroom is not None and self.in_bed else None
+        room = room or select_room(self) or bedroom
+        player = config.get(CONF_ALARM_MEDIA_PLAYER) or (
+            room.media_player_entity if room else None
+        )
+        satellite = config.get(CONF_ALARM_SAT_ENTITY) or (
+            room.sat_entity if room else None
+        )
+        if alarm is not None and alarm.voice_snooze and satellite:
+            return satellite
+        return player or satellite
 
     @callback
     def describe_alarm_target(self, alarm: Alarm | None = None) -> str:

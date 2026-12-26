@@ -293,6 +293,10 @@ class Alarm:
     # restart would step over another occurrence and the alarm would walk
     # into the future without ever ringing.
     skip_until: datetime | None = None
+    # The scheduled moment this wake-up serves. An alarm may ring before it
+    # (smart window) — without this, dismissing at 06:15 would find 06:30
+    # still ahead and ring a second time.
+    occurrence: datetime | None = None
 
     @property
     def skip_next(self) -> bool:
@@ -409,6 +413,9 @@ class Alarm:
             "skip_until": (
                 self.skip_until.isoformat() if self.skip_until else None
             ),
+            "occurrence": (
+                self.occurrence.isoformat() if self.occurrence else None
+            ),
         }
 
     @classmethod
@@ -445,6 +452,7 @@ class Alarm:
             # muted the alarm in the first place. Dropping it costs one
             # unwanted ring; keeping it costs a missed wake-up.
             skip_until=_parse_datetime(data.get("skip_until")),
+            occurrence=_parse_datetime(data.get("occurrence")),
         )
 
 

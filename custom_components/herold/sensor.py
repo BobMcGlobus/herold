@@ -387,6 +387,8 @@ class HeroldNextAlarmSensor(HeroldSignalSensor):
                     # only the default, and per-alarm targets differ.
                     "target": alarm.target,
                     "target_name": self.coordinator.describe_alarm_target(alarm),
+                    # Lets the card see tonight that the speaker is offline.
+                    "target_entity": self.coordinator.alarm_target_entity(alarm),
                     "valid_until": (
                         alarm.valid_until.isoformat()
                         if alarm.valid_until
@@ -394,6 +396,12 @@ class HeroldNextAlarmSensor(HeroldSignalSensor):
                     ),
                     "snoozes": alarm.snoozes,
                     "snooze_seconds": alarm.snooze_seconds,
+                    "can_snooze": manager.can_snooze(alarm),
+                    # Silent, but not over: lying in bed after a dismiss, or
+                    # the bed has only just emptied.
+                    "verify_reason": manager.verify_reason(alarm.id),
+                    # When the light and the blinds will start.
+                    "phases": manager.pre_phases(alarm),
                     "skip_next": alarm.skip_next,
                     # Which ring is being skipped — without it a stuck skip
                     # is invisible until you notice you overslept.
