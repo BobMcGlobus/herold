@@ -6,6 +6,8 @@ on:
   pull_request:
   schedule:
     - cron: "0 0 * * *"
+  # By hand, for when GitHub has paused the schedule after a quiet spell.
+  workflow_dispatch:
 
 jobs:
   hacs:
