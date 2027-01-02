@@ -93,6 +93,7 @@ templates can be added, edited and removed without re-running setup.
 | Alarm clock with ramp-up, snooze and automation hooks | ✅ 1.0.0 |
 | Alarm clock: wake sounds, urgency levels, get-up verification, standalone card | ✅ 1.2.0 |
 | Alarm clock: reworked getting-up detection, sunrise, fallback speakers, buttons and lock screen | ✅ 1.8.0 |
+| Personal reminders, with voices recognised by Murdock | ✅ 1.9.0 |
 | Offline queue, multi-user | 🔜 backlog |
 
 The release history lives in [CHANGELOG.md](CHANGELOG.md).
@@ -175,6 +176,14 @@ agent under *Voice assistants → agent → LLM APIs*. Tools:
 Every tool returns a ready-to-speak `confirmation` sentence that the tool
 description requires the agent to read back, so the user always hears whether
 something was really stored.
+
+### Personal reminders with Murdock
+
+With [Murdock](https://github.com/BobMcGlobus/Murdock) installed (integration
+0.7.0 or newer), Herold asks it who is talking. Reminders and watches then
+belong to whoever ordered them: nobody else hears about them or can cancel
+them by voice. There is nothing to set up in Herold; how sure Murdock has to
+be is a setting there. The dashboard card still shows everything.
 
 ### System prompt block (copy-paste into the agent instructions)
 

@@ -41,9 +41,12 @@ from ..const import (
     VERIFY_TOKEN_OK,
 )
 from ..models import InternalResult
+from ..speaker import ATTR_PERSON, async_context_for
 from .base import BaseChannel, ChannelUnavailable
 
 if TYPE_CHECKING:
+    from homeassistant.core import Context
+
     from ..coordinator import HeroldCoordinator
     from ..models import Notification
 
@@ -80,14 +83,17 @@ class InternalChannel(BaseChannel):
                 "P0 rate limit reached (anti-runaway); instruction dropped"
             )
 
-        task_context = notification.context.get("task_context")
-        text = self._build_prompt(notification.message, task_context)
+        person = notification.context.get(ATTR_PERSON)
+        text = self._build_prompt(
+            notification.message, notification.context.get("task_context"), person
+        )
+        context = await async_context_for(coordinator.hass, person)
         conversation_id = f"herold_internal_{notification.id}"
 
         used_agent = agent_id
         try:
             response = await self._process(
-                coordinator, agent_id, text, conversation_id
+                coordinator, agent_id, text, conversation_id, context
             )
         except HomeAssistantError as err:
             fallback = coordinator.config.get(CONF_P0_FALLBACK_AGENT_ID)
@@ -100,7 +106,7 @@ class InternalChannel(BaseChannel):
                 fallback,
             )
             response = await self._process(
-                coordinator, fallback, text, conversation_id
+                coordinator, fallback, text, conversation_id, context
             )
             used_agent = fallback
 
@@ -129,7 +135,12 @@ class InternalChannel(BaseChannel):
 
         if error_reason is None and self._verification_enabled(coordinator):
             await self._verify(
-                coordinator, notification, conversation_id, used_agent, result
+                coordinator,
+                notification,
+                conversation_id,
+                used_agent,
+                result,
+                context,
             )
 
         coordinator.note_internal(result)
@@ -139,18 +150,24 @@ class InternalChannel(BaseChannel):
             )
 
     @staticmethod
-    def _build_prompt(instruction: str, task_context: str | None) -> str:
-        """Prefix the instruction, optionally with the original conversation.
+    def _build_prompt(
+        instruction: str, task_context: str | None, person: str | None = None
+    ) -> str:
+        """Prefix the instruction, optionally with who ordered it and why.
 
         The scaffolding is English (like every Herold prompt); the
         instruction and context themselves stay in whatever language the
         user and the agent spoke.
         """
+        background = []
+        if person:
+            background.append(f"Ordered by {person}, who is not talking to you now.")
         if task_context:
-            return (
-                f"{HEROLD_INTERNAL_PREFIX} Background from the earlier "
-                f"conversation: {task_context}. Instruction: {instruction}"
+            background.append(
+                f"Background from the earlier conversation: {task_context}."
             )
+        if background:
+            instruction = f"{' '.join(background)} Instruction: {instruction}"
         return f"{HEROLD_INTERNAL_PREFIX} {instruction}"
 
     @staticmethod
@@ -168,6 +185,7 @@ class InternalChannel(BaseChannel):
         conversation_id: str,
         agent_id: str,
         result: InternalResult,
+        context: Context | None = None,
     ) -> None:
         """Run a single self-check turn in the same conversation."""
         prompt = VERIFY_PROMPT.format(
@@ -179,7 +197,7 @@ class InternalChannel(BaseChannel):
         )
         try:
             response = await self._process(
-                coordinator, agent_id, prompt, conversation_id
+                coordinator, agent_id, prompt, conversation_id, context
             )
         except HomeAssistantError as err:
             _LOGGER.debug(
@@ -247,6 +265,7 @@ class InternalChannel(BaseChannel):
         agent_id: str,
         text: str,
         conversation_id: str,
+        context: Context | None = None,
     ) -> Any:
         return await coordinator.hass.services.async_call(
             "conversation",
@@ -258,4 +277,5 @@ class InternalChannel(BaseChannel):
             },
             blocking=True,
             return_response=True,
+            context=context,
         )

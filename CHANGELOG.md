@@ -6,6 +6,26 @@ README) are German — see `translations/`. Entity ids below use the English
 names; on a German instance they are the translated ones, e.g.
 `sensor.herold_naechster_wecker` for `sensor.*_next_alarm`.
 
+## 1.9.0 — Whose reminder is it
+
+Needs [Murdock](https://github.com/BobMcGlobus/Murdock) with version 0.7.0 of
+its integration. Without Murdock everything works as before.
+
+**Added**
+
+- **Reminders and watches remember who ordered them**, if Murdock recognises
+  the voice. How sure it has to be is set in Murdock
+- **"What's new?" keeps personal things personal.** Somebody else does not
+  hear about them. If the voice was not recognised for sure, Herold only says
+  how many entries are locked. Nor can anybody else cancel them by voice.
+  Todos, open queries and everything ordered before this version stay visible
+  to everybody
+- **A due reminder knows whom it is about.** The agent is told who ordered it,
+  and can read what Murdock's memory holds about that person
+
+This is about what the assistant says. The dashboard card and the services
+still show and cancel everything.
+
 ## 1.8.0 — Getting up means it stops
 
 The alarm clock, reworked from the ring loop up.

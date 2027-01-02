@@ -78,6 +78,7 @@ Alle Sektionen sind später über die Integrations-Optionen editierbar; Räume u
 | Wecker mit Ramp-up, Snooze und Automation-Hooks | ✅ 1.0.0 |
 | Wecker: Wecktöne, Hartnäckigkeitsstufen, Aufsteh-Prüfung, eigene Karte | ✅ 1.2.0 |
 | Wecker: neue Aufsteh-Erkennung, Sonnenaufgang, Ausweich-Lautsprecher, Taster und Sperrbildschirm | ✅ 1.8.0 |
+| Persönliche Erinnerungen, Stimmen erkennt Murdock | ✅ 1.9.0 |
 | Offline-Queue, Multi-User | 🔜 Backlog |
 
 Die Release-Historie steht in [CHANGELOG.md](CHANGELOG.md).
@@ -134,6 +135,10 @@ Geplante Benachrichtigungen überleben Neustarts; während einer Downtime verpas
 ## LLM-Tools
 
 Herold registriert eine LLM-API namens **Herold** — aktivierbar pro Conversation-Agent unter *Sprachassistenten → Agent → LLM-APIs*. Tools: `herold_list_pending` („was ist neu?"), `herold_acknowledge` (Todo erledigt), `herold_answer_query` (Antwort auf offene Frage, inkl. Fuzzy-Matching), `herold_remind_self` (zeitversetzte Aufgaben).
+
+### Persönliche Erinnerungen mit Murdock
+
+Ist [Murdock](https://github.com/BobMcGlobus/Murdock) installiert (Integration ab 0.7.0), fragt Herold dort nach, wer spricht. Erinnerungen gehören dann der Person, die sie bestellt hat: Niemand sonst bekommt sie vorgelesen oder kann sie per Stimme löschen. In Herold musst du nichts einstellen; wie sicher Murdock sein muss, legst du dort fest. Die Dashboard-Karte zeigt weiterhin alles.
 
 ### System-Prompt-Vorlage (copy-paste in die Agent-Anweisungen)
 

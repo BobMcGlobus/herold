@@ -34,6 +34,7 @@ from .const import (
 from .entity_resolver import normalize_trigger, resolve_entity
 from .models import Alarm, Schedule, Watch
 from .scheduler import parse_when
+from .speaker import ATTR_PERSON, Speaker, async_who_is_speaking, may_hear
 from .watcher import ttl_to_expiry
 
 if TYPE_CHECKING:
@@ -154,11 +155,20 @@ def _tool_result(data: dict[str, Any]) -> Any:
     return wrapper(data=data, error=data.get("success") is False)
 
 
+def _ordered_by(speaker: Speaker | None) -> dict[str, Any]:
+    """Return the part of a payload's context that names the speaker."""
+    return {ATTR_PERSON: speaker.name} if speaker and speaker.name else {}
+
+
 class HeroldTool(llm.Tool):
     """Base class holding the coordinator reference."""
 
     # Which integration a tool belongs to; mandatory from 2027.10 on.
     integration = DOMAIN
+
+    # Whether the tool needs to know who is talking. It is then passed to
+    # _run as "speaker": None without Murdock, and nameless when unsure.
+    asks_who = False
 
     def __init__(self, coordinator: HeroldCoordinator) -> None:
         self.coordinator = coordinator
@@ -170,7 +180,16 @@ class HeroldTool(llm.Tool):
         llm_context: llm.LLMContext,
     ) -> Any:
         """Run the tool, mapping errors to a result the LLM can react to."""
-        return _tool_result(await self._async_run_safely(tool_input.tool_args))
+        # Asked now, not when the conversation began: somebody else may have
+        # taken over since.
+        extra = (
+            {"speaker": await async_who_is_speaking(hass, llm_context)}
+            if self.asks_who
+            else {}
+        )
+        return _tool_result(
+            await self._async_run_safely({**tool_input.tool_args, **extra})
+        )
 
     async def _async_run_safely(self, tool_args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -223,12 +242,19 @@ class ListPendingTool(HeroldTool):
         "ending a conversation. Returns todos {id, summary}, queries "
         "{id, question, mode, choices}, scheduled {id, when, message} and "
         "watches {id, condition, message} — the latter are reminders waiting "
-        "for a device state change."
+        "for a device state change. If 'locked' is set, that many personal "
+        "reminders are left out because the voice was not recognised for "
+        "sure: say so, without guessing whose they are."
     )
     parameters = vol.Schema({})
+    asks_who = True
 
-    async def _run(self, **kwargs: Any) -> dict[str, Any]:
+    async def _run(
+        self, *, speaker: Speaker | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
         coordinator = self.coordinator
+        schedules = coordinator.scheduler.pending
+        armed = coordinator.watcher.active
         todos = [
             {"id": item["uid"], "summary": item["summary"]}
             for item in coordinator.store.todo_items
@@ -250,7 +276,8 @@ class ListPendingTool(HeroldTool):
                 "when": describe_when(schedule.scheduled_for, coordinator.hass),
                 "message": schedule.payload.get("message"),
             }
-            for schedule in coordinator.scheduler.pending
+            for schedule in schedules
+            if may_hear(schedule.payload, speaker)
         ]
         watches = [
             {
@@ -258,14 +285,21 @@ class ListPendingTool(HeroldTool):
                 "condition": watch.describe(),
                 "message": watch.payload.get("message"),
             }
-            for watch in coordinator.watcher.active
+            for watch in armed
+            if may_hear(watch.payload, speaker)
         ]
-        return {
+        result: dict[str, Any] = {
             "todos": todos,
             "queries": queries,
             "scheduled": scheduled,
             "watches": watches,
         }
+        # Somebody else who is known need not hear that there are any.
+        if speaker is not None and speaker.name is None:
+            left_out = len(schedules) + len(armed) - len(scheduled) - len(watches)
+            if left_out:
+                result["locked"] = left_out
+        return result
 
 
 class AcknowledgeTool(HeroldTool):
@@ -345,15 +379,21 @@ class RemindSelfTool(HeroldTool):
             vol.Optional("context"): str,
         }
     )
+    asks_who = True
 
-    async def _run(self, **kwargs: Any) -> dict[str, Any]:
+    async def _run(
+        self, *, speaker: Speaker | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
         scheduled_for = parse_when(kwargs["when"])
         payload: dict[str, Any] = {
             "message": kwargs["instruction"],
             "priority": PRIORITY_INTERNAL,
         }
+        context = _ordered_by(speaker)
         if task_context := kwargs.get("context"):
-            payload["context"] = {"task_context": task_context}
+            context["task_context"] = task_context
+        if context:
+            payload["context"] = context
         schedule = Schedule(scheduled_for=scheduled_for, payload=payload)
         await self.coordinator.scheduler.async_add(schedule)
         phrase = describe_when(scheduled_for, self.coordinator.hass)
@@ -410,8 +450,11 @@ class RemindWhenTool(HeroldTool):
             ),
         }
     )
+    asks_who = True
 
-    async def _run(self, **kwargs: Any) -> dict[str, Any]:
+    async def _run(
+        self, *, speaker: Speaker | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
         coordinator = self.coordinator
         # Accept "entity_id" too — models reach for it out of habit.
         reference = kwargs.get("entity") or kwargs.get("entity_id") or ""
@@ -424,6 +467,7 @@ class RemindWhenTool(HeroldTool):
             payload={
                 "message": kwargs["message"],
                 "priority": kwargs.get("priority", DEFAULT_PRIORITY),
+                "context": _ordered_by(speaker),
             },
             to_state=to_state,
             from_state=from_state,
@@ -459,10 +503,21 @@ class CancelTool(HeroldTool):
         "'confirmation' back so the user knows it is really gone."
     )
     parameters = vol.Schema({vol.Required("id"): str})
+    asks_who = True
 
-    async def _run(self, **kwargs: Any) -> dict[str, Any]:
+    async def _run(
+        self, *, speaker: Speaker | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
         item_id = kwargs["id"]
         coordinator = self.coordinator
+        entry = coordinator.scheduler.schedules.get(
+            item_id
+        ) or coordinator.watcher.watches.get(item_id)
+        if entry is not None and not may_hear(entry.payload, speaker):
+            raise HomeAssistantError(
+                "Diese Erinnerung gehört jemand anderem, oder die Stimme ist "
+                "nicht sicher genug erkannt."
+            )
         query = coordinator.query_manager.queries.get(item_id)
         if query is not None and query.is_pending:
             await coordinator.query_manager.async_cancel(item_id, "cancelled by LLM")
